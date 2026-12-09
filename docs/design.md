@@ -205,7 +205,8 @@ internal/model/     SQL 解析与结构模型
 internal/database/  驱动接口与 postgres、mysql、sqlite 实现
 internal/store/     迁移计划、历史、表归属与恢复流程
 runner.go           Go API 和迁移执行编排
-testdata/scenarios/ 每个场景独立的 migrations/ 和 run.sh
+testdata/scenarios/ 每个场景独立的 migrations/ 测试数据
+scenarios_test.go   通过公开 Go API 执行场景测试
 ~~~
 
 ## 历史、并发与恢复

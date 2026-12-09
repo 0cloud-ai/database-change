@@ -11,7 +11,7 @@ database-change 是用 Go 编写的 PostgreSQL 迁移工具，提供 CLI 和 Go 
 
 ## 表集合与目录
 
-`migrations/` 下的每个子目录是一个集合，目录名就是集合 ID。`ddl/` 下每个 SQL 文件对应一张表，文件名采用 `<schema>.<table>.sql`。`changes/` 保存这个集合的逐版升级和回滚 SQL。以下两个集合在同一个数据库下各自从 `0001` 开始。
+集合用目录表示，目录名就是集合 ID。项目可以直接使用一个集合目录，也可以把多个集合放在同一个迁移根目录下。`ddl/` 下每个 SQL 文件对应一张表，文件名采用 `<schema>.<table>.sql`。`changes/` 保存这个集合的逐版升级和回滚 SQL。以下两个集合在同一个数据库下各自从 `0001` 开始。
 
 ~~~text
 migrations/
@@ -22,6 +22,7 @@ migrations/
     ddl/
       public.accounts.sql
   billing/
+    collection.json
     changes/
       0001_create_billing.up.sql
       0001_create_billing.down.sql
@@ -35,6 +36,14 @@ migrations/
 集合 ID 在同一个数据库内唯一且固定。首版的集合 ID、schema 名和表名均以小写字母开头，后续字符可为小写字母、数字和下划线，各部分限 63 字节。目标 schema 由部署方预先建立，`dbchange` schema 专用于迁移元数据。
 
 新增表时，在 `ddl/` 加入该表的完整 DDL，并在 `changes/` 添加建表和回滚脚本。删表时，删除对应的 DDL 文件，并提交删表和恢复脚本。改名时，随迁移更新 DDL 文件名和其中的表名。最新版本没有表的集合可以省略空的 `ddl/` 目录。
+
+集合目录可以包含可选的 `collection.json`，用于声明 SQL 方言。省略文件时默认 `postgres`，首版支持该方言。离线命令先从配置确定解析器，在线命令还会检查目标数据库的方言。将来增加 MySQL 时，按集合的声明选择解析器；一次在线批量操作只面向同一个目标数据库。
+
+~~~json
+{
+  "dialect": "postgres"
+}
+~~~
 
 每个表名只能由一个集合登记。多个应用共用一张表时，由该表所属的集合统一迁移。已删除或改名前的表名由历史变更推导并保留归属，供从零升级或回滚时使用。例如，`accounts` 已升到 `5`，`billing` 已升到 `2`，回滚 `billing` 一步后的 checkpoint 为 `accounts=5`、`billing=1`。
 
@@ -70,11 +79,11 @@ CREATE TABLE public.invoices (
 集合目录确定集合 ID。首次从现有 PostgreSQL 导出时，通过 `--table` 逐一指定要纳管的限定表名。这样同一个数据库中的其他应用表可继续独立管理。集合目录可以提前创建，`init` 在目录中生成首次纳管所需的文件。
 
 ~~~bash
-dbchange --collection billing init \
+dbchange --dir ./migrations/billing init \
   --table public.invoices \
   --table public.invoice_items
-dbchange --collection billing validate
-dbchange --collection billing adopt --version 0001
+dbchange --dir ./migrations/billing validate
+dbchange --dir ./migrations/billing adopt --version 0001
 ~~~
 
 1. **`init` 导出结构。** 在只读的 `REPEATABLE READ` 事务中读取指定表的 PostgreSQL catalog，生成 `migrations/billing/ddl/<schema>.<table>.sql` 和 `migrations/billing/changes/0001_baseline.up.sql`、`0001_baseline.down.sql`。基线的正向脚本使用普通 `CREATE TABLE`，可在空库建立这些表，已有表时由 PostgreSQL 报错。逆向脚本撤销本次建表。生成时按依赖顺序处理表、约束和索引，遇到跨集合依赖或无法完整表达的结构时报告对象。导出仅包含结构，现有业务数据留在原数据库。文件写入前先通过离线校验，已有迁移文件时退出。
@@ -117,20 +126,30 @@ WHERE code = 'pending' AND label IS NOT DISTINCT FROM '待处理';
 
 ### 在 Docker CI 中运行
 
-在已安装 `dbchange` 的 Docker 构建阶段复制迁移文件并运行校验。镜像携带多个集合时，使用 `--all-collection` 一次校验复制到迁移根目录下的全部集合。
+在已安装 `dbchange` 的 Docker 构建阶段复制迁移文件并运行校验。镜像携带多个集合时，将 `--dir` 指向迁移根目录，一次校验其中的所有集合。也可以把路径指向根目录下的某个集合。
 
 ~~~dockerfile
 COPY migrations/ /app/migrations/
-RUN dbchange --dir /app/migrations --all-collection validate
+RUN dbchange --dir /app/migrations validate
 ~~~
 
 `validate` 无需设置 `DATABASE_URL`，也无需启动 PostgreSQL。校验失败时，`RUN` 返回非零状态，镜像构建停止。项目自身的集成测试另在临时 PostgreSQL 中执行相同的迁移，再与 Table SQL 物化出的结构比较，用真实数据库检验内存模型对 PostgreSQL 语义的实现。仓库 CI 还可对照基准分支检查已发布的 `changes/` 是否被改写。
 
 ## CLI 与 Go 库
 
-CLI 通过 `--collection <id>` 指定单个集合，支持批量的命令也可以使用 `--all-collection`。这两个参数互斥，必须显式选择其一。默认迁移根目录为 `./migrations`，可用 `--dir` 覆盖。需要连接 PostgreSQL 的命令从 `DATABASE_URL` 读连接串。离线命令只读写本地迁移目录，这些命令无需 `DATABASE_URL`。
+### 通过目录选择集合
 
-| 命令 | 需要数据库 | 支持 `--all-collection` | 行为 |
+CLI 命令通过显式传入的 `--dir` 确定操作范围。直接含有 `ddl/` 或 `changes/` 的目录是单个集合。迁移根目录通过其直接子目录发现集合，扫描只取一层。同时含有自身 `ddl/` 或 `changes/` 目录及其他子集合时，返回目录结构错误。没有发现任何集合时返回参数错误；`init` 可以接受尚未初始化的目标集合目录。
+
+~~~bash
+dbchange --dir ./migrations/billing validate
+dbchange --dir ./migrations validate
+dbchange --dir ./migrations/billing down --steps 1
+~~~
+
+需要连接 PostgreSQL 的命令从 `DATABASE_URL` 读连接串。离线命令只读写本地迁移目录，无需配置连接串。
+
+| 命令 | 需要数据库 | 接受迁移根目录 | 行为 |
 | --- | --- | --- | --- |
 | `create <name>` | 无需 | 否 | 在指定集合的 `changes/` 下生成一对 SQL 模板 |
 | `validate` | 无需 | 是 | 核验两个方向的有效性、`ddl/` 一致性和 DML 可逆性 |
@@ -149,15 +168,15 @@ CLI 通过 `--collection <id>` 指定单个集合，支持批量的命令也可�
 
 ### 批量操作
 
-`--all-collection` 的范围是迁移根目录下含 `changes/` 或 `ddl/` 的集合目录。没有找到集合时返回参数错误。批量结果按集合 ID 排序并标注集合，JSON 也包含集合 ID。批量 `validate` 会额外检查同一个限定表名是否出现在多个集合的历史中，并汇总校验错误。
+传入迁移根目录时，批量结果按集合 ID 排序并标注集合，JSON 也包含集合 ID。批量 `validate` 会额外检查同一个限定表名是否出现在多个集合的历史中，并汇总校验错误。
 
-批量 `status` 和 `plan` 使用同一个只读数据库快照。`--steps N` 对每个集合独立计算。例如，`plan down --steps 1` 分别预览每个集合回滚一步，遇到已无可回滚版本的集合时给出该集合的错误。各集合仍使用自己的 checkpoint。
+在线批量命令先检查所选集合的方言与目标数据库一致。批量 `status` 和 `plan` 使用同一个只读数据库快照。`--steps N` 对每个集合独立计算。例如，`plan down --steps 1` 分别预览每个集合回滚一步，遇到已无可回滚版本的集合时给出该集合的错误。各集合仍使用自己的 checkpoint。
 
 批量 `up` 先执行批量源文件校验，再检查所有选定集合的表归属和数据库历史。全部通过后，按集合 ID 顺序逐个获取集合锁、重新检查并执行。每个版本独立提交。执行中途出错时停止，结果区分已完成的集合、失败的集合及其最后提交的版本，以及尚未执行的集合。再次运行时从各自已提交的位置继续。跨集合有发布顺序要求的应用，按部署顺序显式执行各集合的 `up`。
 
 ### Go 库
 
-Go 根包 `dbchange` 通过 `New(source fs.FS, pool *pgxpool.Pool, opts Options) (*Runner, error)` 创建执行器。`Options.Collection` 必填，`source` 指向迁移根目录，连接池生命周期由调用方管理。纯离线调用可传入 `nil` 连接池并使用 `Validate` 和 `Schema`。需要数据库的方法在缺少连接池时返回配置错误。Go 执行器以单个集合为单位，CLI 的批量操作逐集合复用同一套解析器、结构模型、计划和执行逻辑。涉及 I/O 的操作接受 `context.Context`。
+Go 根包 `dbchange` 通过 `New(source fs.FS, pool *pgxpool.Pool, opts Options) (*Runner, error)` 创建执行器。`Options.Dir` 指定集合在 `source` 中的相对路径，例如嵌入文件系统中的 `migrations/billing`。路径的最后一段就是集合 ID。连接池生命周期由调用方管理。纯离线调用可传入 `nil` 连接池并使用 `Validate` 和 `Schema`。需要数据库的方法在缺少连接池时返回配置错误。Go 执行器以单个集合为单位，CLI 的批量操作逐集合复用同一套解析器、结构模型、计划和执行逻辑。涉及 I/O 的操作接受 `context.Context`。
 
 ~~~go
 func (r *Runner) Validate(ctx context.Context) error
@@ -203,4 +222,4 @@ docs/design.md      本文
 
 1. 实现集合目录扫描、SQL 解析与离线变更叠加。无数据库配置的验收覆盖两类 SQL 一致、缺少默认值或索引、漏删 DDL、表改名、跨表外键、无效的正向或反向语句、回滚结构错误、固定主键数据变更的逆操作配对，以及拒绝无法静态确认可逆的 DML。
 2. 实现归属登记、每集合的历史和事务执行。真实数据库测试包括两个集合并行迁移、同一集合并发只执行一次、同表争抢时一方在执行前失败、回滚一个集合后其他集合的历史保持原版本。纳管测试覆盖只导出显式指定的表、结构漂移时拒绝登记、相同基线可安全重试和禁止回滚到基线之前。
-3. 实现 CLI 和 Go 库入口，验收 `create`、`validate` 和 `schema` 在没有 PostgreSQL 的 Docker 构建阶段可运行。项目集成测试用真实 PostgreSQL 对照内存结构推导，并验证历史 Diff 被修改、批量预检拒绝、批量执行中途失败后从各集合的 checkpoint 重试，以及提交响应丢失时的错误。
+3. 实现 CLI 和 Go 库入口，验收 `create`、`validate` 和 `schema` 在没有 PostgreSQL 的 Docker 构建阶段可运行，覆盖单集合路径、迁移根目录、混合目录和默认方言。项目集成测试用真实 PostgreSQL 对照内存结构推导，并验证历史 Diff 被修改、批量预检拒绝、批量执行中途失败后从各集合的 checkpoint 重试，以及提交响应丢失时的错误。

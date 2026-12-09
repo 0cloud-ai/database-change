@@ -11,64 +11,50 @@ database-change 是用 Go 编写的 PostgreSQL 迁移工具，提供 CLI 和 Go 
 
 ## 表集合与目录
 
-集合 ID 在同一个数据库内唯一且固定。一张表用 `schema.table` 标识，只能登记到一个集合。一张独立演进的表可以单独建集合。多个应用共享同一张表时，由该表所属的集合统一迁移。以下示例中，`accounts` 和 `billing` 在同一个数据库的 `public` schema 下各自从 `0001` 开始。
+`migrations/` 下的每个子目录是一个集合，目录名就是集合 ID。`ddl/` 下每个 SQL 文件对应一张表，文件名采用 `<schema>.<table>.sql`。`changes/` 保存这个集合的逐版升级和回滚 SQL。以下两个集合在同一个数据库下各自从 `0001` 开始。
 
 ~~~text
 migrations/
   accounts/
-    collection.json
-    diff/
+    changes/
       0001_create_accounts.up.sql
       0001_create_accounts.down.sql
-    tables/
+    ddl/
       public.accounts.sql
   billing/
-    collection.json
-    diff/
+    changes/
       0001_create_billing.up.sql
       0001_create_billing.down.sql
       0002_add_invoice_status.up.sql
       0002_add_invoice_status.down.sql
-    tables/
+    ddl/
       public.invoices.sql
       public.invoice_items.sql
 ~~~
 
-`migrations/billing/collection.json` 声明集合及其表名。
+集合 ID 在同一个数据库内唯一且固定。首版的集合 ID、schema 名和表名均以小写字母开头，后续字符可为小写字母、数字和下划线，各部分限 63 字节。目标 schema 由部署方预先建立，`dbchange` schema 专用于迁移元数据。
 
-~~~json
-{
-  "id": "billing",
-  "tables": ["public.invoices", "public.invoice_items"],
-  "retired_tables": []
-}
-~~~
+新增表时，在 `ddl/` 加入该表的完整 DDL，并在 `changes/` 添加建表和回滚脚本。删表时，删除对应的 DDL 文件，并提交删表和恢复脚本。改名时，随迁移更新 DDL 文件名和其中的表名。最新版本没有表的集合可以省略空的 `ddl/` 目录。
 
-集合 ID 必须与目录名一致。首版的集合 ID、schema 名和表名均使用小写字母开头，后续字符可为小写字母、数字和下划线，各部分限 63 字节。目标 schema 由部署方预先建立，`dbchange` schema 专用于迁移元数据。
-
-- `tables` 列出最新版本应存在的表，每张表都有一份 Table SQL。新增表时，将表名加入清单，并用 Diff SQL 创建表。
-- `retired_tables` 保留已删除或改名前的表名。删表时提交删除和恢复所需的 Diff SQL，把表名移入 `retired_tables`，并删除对应的 Table SQL。改名时保留旧名的归属，加入新名。
-- 两个列表合起来定义集合可管理的历史表名。登记过的名字不能从清单中移除，也不能转给另一集合。即使回滚到零版本，表名归属仍然保留，以便重新升级。
-
-例如，`accounts` 已升到版本 `5`，`billing` 已升到版本 `2`。回滚 `billing` 一步只执行其版本 `2` 的回滚 SQL，结果为 `accounts=5`、`billing=1`。
+每个表名只能由一个集合登记。多个应用共用一张表时，由该表所属的集合统一迁移。已删除或改名前的表名由历史变更推导并保留归属，供从零升级或回滚时使用。例如，`accounts` 已升到 `5`，`billing` 已升到 `2`，回滚 `billing` 一步后的 checkpoint 为 `accounts=5`、`billing=1`。
 
 ## Diff SQL 与 Table SQL
 
 | 文件 | 内容 | 何时使用 |
 | --- | --- | --- |
-| `diff/<version>_<name>.up.sql` | 某个版本的正向变更 | `up` 按版本升序执行 |
-| `diff/<version>_<name>.down.sql` | 同一版本的回滚操作 | `down` 按版本降序执行 |
-| `tables/<schema>.<table>.sql` | 一张表在集合最新版本下的完整 DDL | 查看目标结构、静态校验和 CI 核验 |
+| `changes/<version>_<name>.up.sql` | 某个版本的正向变更 | `up` 按版本升序执行 |
+| `changes/<version>_<name>.down.sql` | 同一版本的回滚操作 | `down` 按版本降序执行 |
+| `ddl/<schema>.<table>.sql` | 一张表在集合最新版本下的完整 DDL | 查看目标结构、静态校验和 CI 核验 |
 
 每次修改表结构，同一个代码变更须同时提交成对的 Diff SQL 和更新后的 Table SQL。纯数据迁移可沿用原有 Table SQL。提交迁移后，Diff SQL 两个方向的内容按版本固定，历史表分别保存其 SHA-256。Table SQL 随集合的最新结构更新。
 
-例如，`billing/diff/0002_add_invoice_status.up.sql` 记录版本 `2` 增加字段的动作。
+例如，`billing/changes/0002_add_invoice_status.up.sql` 记录版本 `2` 增加字段的动作。
 
 ~~~sql
 ALTER TABLE public.invoices ADD COLUMN status text NOT NULL DEFAULT 'pending';
 ~~~
 
-对应的 `down.sql` 执行 `ALTER TABLE public.invoices DROP COLUMN status;`。`billing/tables/public.invoices.sql` 展示最新版本的整张表。
+对应的 `down.sql` 执行 `ALTER TABLE public.invoices DROP COLUMN status;`。`billing/ddl/public.invoices.sql` 展示最新版本的整张表。
 
 ~~~sql
 CREATE TABLE public.invoices (
@@ -77,15 +63,15 @@ CREATE TABLE public.invoices (
 );
 ~~~
 
-版本号是集合内唯一、可存入 PostgreSQL `BIGINT` 的正整数，允许跳号，按数值排序。`0001` 与 `1` 是同一版本。同一版本必须有同名的两个方向。缺少配对、目标文件与清单不符、脚本为空或无法读取时，校验失败。执行前读取并校验 Diff SQL 的原始字节，实际执行复用同一份内容。
+版本号是集合内唯一、可存入 PostgreSQL `BIGINT` 的正整数，允许跳号，按数值排序。`0001` 与 `1` 是同一版本。同一版本必须有同名的两个方向。缺少配对、脚本为空或无法读取时，校验失败。执行前读取并校验 Diff SQL 的原始字节，实际执行复用同一份内容。
 
 ## 静态解析与结构核验
 
 静态解析器使用 PostgreSQL 语法生成 AST，从 Table SQL 提取规范化的表结构模型，供 `schema`、`validate` 和 CI 使用。模型保留列顺序、类型、默认值、可空性、标识列、主键、唯一约束、检查约束、外键和索引。一个 Table SQL 文件包含一条与文件名对应的 `CREATE TABLE`，以及归属于该表的索引和约束语句。外键单独写成 `ALTER TABLE ... ADD CONSTRAINT`，因此可以先创建集合里的所有表，再建立互相引用的外键。解析器无法识别或模型尚未支持的结构会报告文件和位置。首个候选是 `pg_query_go`，它调用 PostgreSQL 的语法解析器，构建需要 CGO。解析依赖封装在内部包，选定版本前用支持范围内的 PostgreSQL 脚本验证。 [pg_query_go](https://github.com/pganalyze/pg_query_go)
 
-解析器也分析 Diff SQL 中的语句和写入目标。它识别注释、字面量和 dollar-quoted 字符串，使用 AST 的语句位置取得原始 SQL。明确的表写入目标必须在集合清单内。索引等派生对象按所属表校验，需要查询 PostgreSQL catalog 时，在执行该语句前核实。首版拒绝显式事务控制、无法判定写入目标的语句、跨集合的外键或分区关系，以及可能移除其他集合对象的 `DROP ... CASCADE`。已有触发器或函数可能带来间接写入，部署时应给各集合的迁移角色分配相应的对象权限，并由维护者审阅脚本。
+解析器也分析 Diff SQL 中的语句和写入目标。它识别注释、字面量和 dollar-quoted 字符串，使用 AST 的语句位置取得原始 SQL。解析器从零开始，按版本读取正向脚本中的建表、删表和改名语句，推导每个版本的表名集合，以及该集合曾使用的表名。最新版本的表名必须与 `ddl/` 解析出的表名完全一致。回滚脚本按其所在版本校验，表名变化应恢复到该版本应用前的状态。解析出的历史表名用于归属登记，普通写入语句须指向该版本中已创建且仍存在的表。索引等派生对象按所属表校验，需要查询 PostgreSQL catalog 时，在执行该语句前核实。首版拒绝显式事务控制、无法判定写入目标的语句、跨集合的外键或分区关系，以及可能移除其他集合对象的 `DROP ... CASCADE`。已有触发器或函数可能带来间接写入，部署时应给各集合的迁移角色分配相应的对象权限，并由维护者审阅脚本。
 
-`validate` 离线检查命名、清单、配对、SQL 语法和可以静态确定的归属。它不执行 SQL。`schema` 读取 Table SQL 并输出最新目标结构，同时支持 JSON。实际数据库可能停在某个中间版本，`status` 从数据库读取该集合的已应用版本。
+`validate` 离线检查命名、配对、SQL 语法、表归属和最新表名是否与 `ddl/` 一致。它不执行 SQL。`schema` 读取 Table SQL 并输出最新目标结构，同时支持 JSON。实际数据库可能停在某个中间版本，`status` 从数据库读取该集合的已应用版本。
 
 CI 使用两个同版本的临时 PostgreSQL 数据库核验最新结构。第一个从零版本执行集合的全部 `up`，第二个根据 Table SQL 文件依次创建表、索引和外键。然后从两边的 PostgreSQL catalog 提取同一组结构字段，按表、列、约束和索引比较。使用同版本 PostgreSQL 规范化类型、默认值及表达式，避免仅因 SQL 表达格式不同就误报。比较覆盖目标表的缺失和多出，排除迁移元数据。CI 检查结构变更是否随新增 Diff SQL 提交，并将发布过的 Diff SQL 与基准分支比较。测试还会逐步回滚 Diff SQL，与正向执行时保存的各版本表结构比较，再重新升级。生产环境中的升级和回滚只执行 Diff SQL。
 
@@ -95,9 +81,9 @@ CLI 通过 `--collection` 指定操作对象，默认迁移根目录为 `./migra
 
 | 命令 | 行为 |
 | --- | --- |
-| `dbchange --collection billing create add_invoice_status` | 在集合的 `diff/` 下生成一对 SQL 模板 |
-| `dbchange --collection billing validate` | 离线校验该集合的清单和两类 SQL |
-| `dbchange --collection billing schema [--json]` | 输出按 Table SQL 解析出的最新表结构 |
+| `dbchange --collection billing create add_invoice_status` | 在集合的 `changes/` 下生成一对 SQL 模板 |
+| `dbchange --collection billing validate` | 离线校验该集合的两类 SQL 及表归属 |
+| `dbchange --collection billing schema [--json]` | 输出从 `ddl/` 解析出的最新表结构 |
 | `dbchange --collection billing status [--json]` | 显示集合的已应用、待应用与历史不一致的版本 |
 | `dbchange --collection billing plan up [--steps N]` | 预览该集合的升级顺序 |
 | `dbchange --collection billing up [--steps N]` | 升级该集合的全部或最多 N 个待应用版本 |
@@ -123,7 +109,7 @@ Go 接口的正向 `steps == 0` 表示全量升级，回滚需要正数。执行
 
 ~~~text
 cmd/dbchange/        CLI
-internal/source/    集合清单、Diff SQL 文件和 Table SQL 文件
+internal/source/    集合目录、变更脚本和表 DDL 文件
 internal/schema/    PostgreSQL 静态解析与表结构模型
 internal/postgres/  表归属、版本历史、锁与事务
 runner.go           Go API、迁移计划与执行编排
@@ -143,7 +129,7 @@ docs/design.md      本文
 每个集合已应用的版本必须与自身 Diff SQL 排序后的前缀一致。删改已应用的 Diff SQL、校验和变化，或在前缀中插入旧版本，都会阻止执行。当前 checkpoint 由该集合历史中的最大版本得出，历史为空时表示尚未应用迁移。
 
 1. 执行器先校验文件和参数。元数据缺失时，使用单独的数据库级事务锁初始化它，持锁后再次检查 schema 和表是否已由其他进程创建。初始化事务结束即释放该锁。后续迁移批次使用各自集合的会话级 advisory lock。集合锁键来自 `dbchange:collection:<id>` 的 SHA-256 前 8 字节，以大端有符号整数解释。初始化锁与集合锁使用 PostgreSQL 的两种独立键空间。 [PostgreSQL advisory locks](https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS)
-2. 在专用连接上持有集合锁，重新读取归属与历史。存在待执行版本时，`up` 在单个事务中按限定表名排序登记新表名。唯一主键保证两个集合同时登记同一张表时，至多有一个成功，另一方在执行迁移 SQL 前报错。`down` 使用既有登记。已提交的归属在迁移失败时保留，重试时可复用。获取执行锁及登记时的归属争用都有可取消的超时，默认 30 秒。
+2. 在专用连接上持有集合锁，重新读取归属与历史。存在待执行版本时，`up` 在单个事务中按限定表名排序登记从版本变更推导出的新表名。已登记的历史表名在回滚至零版本后依然保留。唯一主键保证两个集合同时登记同一张表时，至多有一个成功，另一方在执行迁移 SQL 前报错。`down` 使用既有登记。已提交的归属在迁移失败时保留，重试时可复用。获取执行锁及登记时的归属争用都有可取消的超时，默认 30 秒。
 3. 逐个版本执行。每个版本的 Diff SQL 和历史改动使用同一事务，`up` 插入历史行，`down` 删除历史行。事务失败时回滚当前版本并停止，之前已提交的版本保留。不同集合可以并发执行，PostgreSQL 仍负责各自 DDL 涉及的对象锁。
 4. 结束或取消时，用独立的限时上下文回滚未结束的事务并释放集合锁。若无法确认解锁，就关闭并移出该连接。连接应直连 PostgreSQL，或经过保证同一后端会话的代理。
 
@@ -151,6 +137,6 @@ docs/design.md      本文
 
 ## 实现与验收
 
-1. 实现集合清单、版本配对及 SQL 解析。验收覆盖一表一集合、同库两个集合使用相同版本、限定表名冲突、改名及退役表、缺失 Table SQL、索引和外键解析。
+1. 实现集合目录扫描、版本配对及 SQL 解析。验收覆盖一表一集合、同库两个集合使用相同版本、限定表名冲突、改名及退役表、缺失 Table SQL、索引和外键解析。
 2. 实现归属登记、每集合的历史和事务执行。真实数据库测试包括两个集合并行迁移、同一集合并发只执行一次、同表争抢时一方在执行前失败、回滚一个集合后其他集合的历史保持原版本。
 3. 实现 CLI 和 Go 库入口、静态 `schema` 输出及 CI 结构核验。用新增列、索引和约束的例子检查 Diff SQL 与 Table SQL 一致。表结构未同步、索引缺失、历史 Diff 被修改、中途失败及提交响应丢失都应产生可定位的错误。

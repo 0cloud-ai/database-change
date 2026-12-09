@@ -41,9 +41,12 @@ migrations/
 
 ~~~json
 {
-  "dialect": "postgres"
+  "dialect": "postgres",
+  "disableDml": true
 }
 ~~~
+
+`disableDml` 默认为 `false`。启用后，迁移组的 `changes/` 只接受受支持的 DDL。正向、反向及数据库归档回滚使用相同的限制。
 
 每个表名只能由一个迁移组登记。多个应用共用一张表时，由该表所属的迁移组统一迁移。已删除或改名前的表名由历史变更推导并保留归属，供从零升级或回滚时使用。例如，`accounts` 已升到 `5`，`billing` 已升到 `2`，回滚 `billing` 一步后的 checkpoint 为 `accounts=5`、`billing=1`。
 
@@ -193,13 +196,16 @@ func (r *Runner) Repair(ctx context.Context) error
 
 Go 接口的正向 `steps == 0` 表示全量升级，回滚需要正数。执行错误可区分文件校验失败、归属冲突、历史不一致、锁超时和提交结果未知。PostgreSQL 使用 `pgx/v5`，MySQL 使用 `go-sql-driver/mysql`，SQLite 使用 `modernc.org/sqlite`。目录划分如下。
 
+代码参考 golang-migrate 的分层，将源文件、迁移编排和数据库驱动分开。驱动接口负责连接、锁、事务机制和结构查询，执行层根据这些能力维护本工具特有的迁移组历史和恢复流程。 [golang-migrate database drivers](https://github.com/golang-migrate/migrate/tree/master/database)
+
 ~~~text
-cmd/dbchange/        CLI
-internal/source/    迁移组目录、变更脚本和表 DDL 文件
-internal/model/     多方言 SQL 解析、结构模型与变更校验
-internal/store/     数据库连接、结构读取、历史与事务
-runner.go           Go API、迁移计划与执行编排
-docs/design.md      本文
+cmd/dbchange/        CLI 参数、目录选择和结果输出
+internal/source/    io/fs 迁移源、配置、文件配对及版本重放
+internal/model/     SQL 解析与结构模型
+internal/database/  驱动接口与 postgres、mysql、sqlite 实现
+internal/store/     迁移计划、历史、表归属与恢复流程
+runner.go           Go API 和迁移执行编排
+testdata/scenarios/ 每个场景独立的 migrations/ 和 run.sh
 ~~~
 
 ## 历史、并发与恢复

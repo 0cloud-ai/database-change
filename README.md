@@ -40,7 +40,18 @@ dbchange --dir ./migrations/billing status
 dbchange --dir ./migrations/billing down --steps 1
 ~~~
 
-With a PostgreSQL group, use a `postgres://` URL and qualify tables outside the default `public` schema. With MySQL, set `"dialect":"mysql"` and use an InnoDB database selected by a `mysql://` URL or a Go MySQL driver DSN. With SQLite, set `"dialect":"sqlite"` and provide a file path or URI. Groups without `group.json` use PostgreSQL.
+With a PostgreSQL group, use a `postgres://` URL and qualify tables outside the default `public` schema. With MySQL, set `"dialect":"mysql"` and use an InnoDB database selected by a `mysql://` URL or a Go MySQL driver DSN. With SQLite, set `"dialect":"sqlite"` and provide a file path or URI. Groups without a dialect setting use PostgreSQL.
+
+Set `disableDml` to `true` when a group should contain only DDL:
+
+~~~json
+{
+  "dialect": "postgres",
+  "disableDml": true
+}
+~~~
+
+The setting applies to both migration directions and to rollback scripts read from the database archive. It defaults to `false`.
 
 A group directory selects that group. A migration root selects all immediate group directories for `validate`, `schema`, `status`, `plan`, and `up`. Online batch commands use one database. Run each group separately with its own `DATABASE_URL` when databases differ.
 
@@ -98,8 +109,11 @@ The `pool` is a `*sql.DB` using the group's driver. Use `dbchange.Open` to open 
 
 ~~~sh
 go test ./...
+sh testdata/scenarios/run.sh
 ~~~
 
-SQLite tests use disposable local files. Set `DBCHANGE_POSTGRES_TEST_URL` and `DBCHANGE_MYSQL_TEST_URL` to run the server integration tests against disposable databases.
+Package tests cover SQL parsing, migration files, rollback planning, driver configuration, and the CLI. The scenario suite builds the CLI once and runs shell scripts against checked-in migration directories.
+
+SQLite tests use disposable local files. Set `DBCHANGE_POSTGRES_TEST_URL` and `DBCHANGE_MYSQL_TEST_URL` to include server tests. See the suite for individual scenarios and usage. [Scenario tests](testdata/scenarios/README.md)
 
 [Design document (中文)](docs/design.md) · [License](LICENSE)

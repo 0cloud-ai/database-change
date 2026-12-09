@@ -262,3 +262,35 @@ func TestMySQLRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDisableDMLRejectsArchivedRollback(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(SQLite, filepath.Join(t.TempDir(), "rollback.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	const dir = "migrations/billing"
+	current, err := New(fixture(SQLite, "billing", "invoices", true), db, Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = current.Up(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	oldFiles := fixture(SQLite, "billing", "invoices", false)
+	oldFiles[dir+"/group.json"].Data = []byte("{\"dialect\":\"sqlite\",\"disableDml\":true}")
+	old, err := New(oldFiles, db, Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = old.DownTo(ctx, 1); err == nil || !strings.Contains(err.Error(), "disableDml") {
+		t.Fatalf("expected archived DML to be rejected, got %v", err)
+	}
+	state, err := current.Status(ctx)
+	if err != nil || state.Checkpoint != 3 {
+		t.Fatalf("archive rejection changed the database checkpoint: %+v, %v", state, err)
+	}
+}

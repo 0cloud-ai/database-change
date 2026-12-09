@@ -51,7 +51,7 @@ func (db DB) DownTo(ctx context.Context, g *source.Group, version int64, wait ti
 			}
 			changes = append(changes, source.Change{Version: record.Version, Name: record.Name, Up: up, Down: down})
 		}
-		_, owned, err := source.Replay(ctx, g.Dialect, changes)
+		_, owned, err := source.Replay(ctx, g.Config, changes)
 		if err != nil {
 			return nil, fmt.Errorf("validate migration archive: %w", err)
 		}

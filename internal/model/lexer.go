@@ -16,6 +16,19 @@ type Statement struct {
 	tokens []token
 }
 
+// IsDDL classifies the statement root. Apply validates the full operation.
+func (s Statement) IsDDL() bool {
+	if len(s.tokens) == 0 || s.tokens[0].kind != 'w' {
+		return false
+	}
+	switch s.tokens[0].text {
+	case "create", "alter", "drop":
+		return true
+	default:
+		return false
+	}
+}
+
 // Parse lexes scripts into statements without splitting literals or comments.
 func Parse(dialect Dialect, sql string) ([]Statement, error) {
 	var result []Statement

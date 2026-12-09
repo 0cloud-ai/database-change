@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="820" viewBox="0 0 1280 820" role="img" aria-labelledby="title description" xml:lang="zh-CN">
+  <title id="title">dbchange 架构图</title>
+  <desc id="description">CLI 和 Go API 通过同一个 Runner 读取迁移组。离线分支检查变更和目标结构，在线分支通过 PostgreSQL、MySQL 或 SQLite 驱动执行迁移。目标数据库保存各组的 checkpoint 和归档 SQL。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#647a9a"/>
+    </marker>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Segoe UI", Arial, sans-serif; fill: #172b49; }
+      .headline { font-size: 35px; font-weight: 700; }
+      .card-title { font-size: 24px; font-weight: 700; }
+      .section-title { font-size: 25px; font-weight: 700; }
+      .engine { font-size: 16px; font-weight: 700; }
+      .caption { font-size: 13px; fill: #466080; }
+      .muted { font-size: 17px; fill: #466080; }
+      .body { font-size: 17px; fill: #244165; }
+      .mono { font-family: "DejaVu Sans Mono", Consolas, monospace; font-size: 14px; fill: #45607f; }
+      .runner-title { font-size: 25px; font-weight: 700; fill: #fff; }
+      .runner-detail { font-size: 17px; fill: #e0ebfa; }
+      .card { fill: #fff; stroke: #cad8ea; stroke-width: 1.5; }
+      .line { fill: none; stroke: #647a9a; stroke-width: 2.2; stroke-linejoin: round; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect width="1280" height="820" rx="26" fill="#f5f8fd"/>
+  <rect x="56" y="36" width="5" height="61" rx="2.5" fill="#4470b5"/>
+  <text x="79" y="63" class="headline" text-anchor="start">dbchange 架构图</text>
+  <text x="79" y="93" class="muted" text-anchor="start">按表组织迁移组，独立管理版本和回滚</text>
+
+  <path d="M236 239v22h253v21" class="line"/>
+  <path d="M640 239v43" class="line"/>
+  <path d="M1044 239v22H791v21" class="line"/>
+  <path d="M640 382v24H314v25" class="line"/>
+  <path d="M640 406h326v25" class="line"/>
+  <path d="M314 582v34" class="line"/>
+  <path d="M966 582v34" class="line"/>
+
+  <g>
+    <rect x="56" y="124" width="360" height="115" rx="18" class="card"/>
+    <rect x="78" y="148" width="40" height="40" rx="9" fill="#e9effa"/>
+    <g transform="translate(87 157)" fill="none" stroke="#345783" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l6 5-6 5m9 1h6"/></g>
+    <text x="132" y="166" class="card-title" text-anchor="start">dbchange CLI</text>
+    <text x="132" y="202" class="muted" text-anchor="start">终端命令和 Docker CI</text>
+  </g>
+  <g>
+    <rect x="460" y="124" width="360" height="115" rx="18" class="card"/>
+    <rect x="482" y="148" width="40" height="40" rx="9" fill="#e9effa"/>
+    <g transform="translate(491 157)" fill="none" stroke="#345783" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5l-5 6 5 6m6-12 5 6-5 6m-2-14-3 16"/></g>
+    <text x="536" y="166" class="card-title" text-anchor="start">Go API</text>
+    <text x="536" y="202" class="muted" text-anchor="start">嵌入 Go 应用的 Runner</text>
+  </g>
+  <g>
+    <rect x="864" y="124" width="360" height="115" rx="18" class="card"/>
+    <rect x="886" y="148" width="40" height="40" rx="9" fill="#e9effa"/>
+    <g transform="translate(895 157)" fill="none" stroke="#345783" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3h10l4 4v12H4zm10 0v4h4M8 11h6m-6 4h6"/></g>
+    <text x="940" y="166" class="card-title" text-anchor="start">迁移组文件</text>
+    <text x="940" y="202" class="mono" text-anchor="start">changes/ · ddl/ · group.json</text>
+  </g>
+
+  <rect x="422" y="282" width="436" height="100" rx="17" fill="#183660"/>
+  <text x="640" y="323" class="runner-title" text-anchor="middle">Runner</text>
+  <text x="640" y="354" class="runner-detail" text-anchor="middle">加载迁移组，构建共享的结构模型</text>
+
+  <rect x="56" y="431" width="516" height="151" rx="17" fill="#eefbf8" stroke="#abdacc" stroke-width="1.5"/>
+  <rect x="56" y="452" width="5" height="44" rx="2.5" fill="#2d907d"/>
+  <text x="81" y="469" class="section-title" text-anchor="start">离线校验</text>
+  <text x="81" y="495" class="mono" text-anchor="start">validate · schema</text>
+  <text x="81" y="531" class="body" text-anchor="start">叠加变更并对照目标表结构</text>
+  <text x="81" y="555" class="body" text-anchor="start">检查逆向脚本和可逆的数据变更</text>
+
+  <rect x="708" y="431" width="516" height="151" rx="17" fill="#edf4ff" stroke="#bacdea" stroke-width="1.5"/>
+  <rect x="708" y="452" width="5" height="44" rx="2.5" fill="#4470b5"/>
+  <text x="733" y="469" class="section-title" text-anchor="start">在线迁移</text>
+  <text x="733" y="495" class="mono" text-anchor="start">status · plan · init · adopt · up · down · repair</text>
+  <text x="733" y="531" class="body" text-anchor="start">核对已应用历史和表归属</text>
+  <text x="733" y="555" class="body" text-anchor="start">通过所选数据库驱动执行</text>
+
+  <rect x="56" y="616" width="516" height="153" rx="17" class="card"/>
+  <text x="81" y="656" class="section-title" text-anchor="start">构建和本地检查</text>
+  <text x="81" y="699" class="body" text-anchor="start">校验结果与结构 JSON</text>
+  <text x="81" y="727" class="muted" text-anchor="start">无需数据库连接串</text>
+
+  <rect x="708" y="616" width="516" height="153" rx="17" class="card"/>
+  <text x="733" y="650" class="section-title" text-anchor="start">目标数据库</text>
+  <g>
+    <rect x="727" y="665" width="154" height="56" rx="10" fill="#eef4fb"/>
+    <text x="804" y="690" class="engine" text-anchor="middle">PostgreSQL</text>
+    <text x="804" y="710" class="caption" text-anchor="middle">每个版本独立提交</text>
+  </g>
+  <g>
+    <rect x="889" y="665" width="154" height="56" rx="10" fill="#eef4fb"/>
+    <text x="966" y="690" class="engine" text-anchor="middle">MySQL</text>
+    <text x="966" y="710" class="caption" text-anchor="middle">DDL 日志与修复</text>
+  </g>
+  <g>
+    <rect x="1051" y="665" width="154" height="56" rx="10" fill="#eef4fb"/>
+    <text x="1128" y="690" class="engine" text-anchor="middle">SQLite</text>
+    <text x="1128" y="710" class="caption" text-anchor="middle">每组批次事务</text>
+  </g>
+  <text x="966" y="749" class="muted" text-anchor="middle">按组保存 checkpoint 和归档 SQL</text>
+</svg>

@@ -1,6 +1,10 @@
 # database-change 设计文档
 
-database-change 是用 Go 编写的 PostgreSQL、MySQL 和 SQLite 迁移工具，提供 CLI 和 Go 库。一个数据库可以由多个应用共享。每个应用按业务边界将一张或多张表组成**迁移组**，每次明确指定要升级或回滚的迁移组。迁移版本、已应用历史和执行锁都以迁移组为单位。
+[English](design.en.md) · [使用指南](guide.zh-CN.md) · [首页](../README.zh-CN.md)
+
+![dbchange 架构图，展示共享执行器、离线校验、在线数据库驱动和独立的迁移历史](images/architecture.zh-CN.svg)
+
+database-change 是用 Go 编写的 PostgreSQL、MySQL 和 SQLite 迁移工具，提供 CLI 和 Go 库。一个数据库可以由多个应用共享。每个应用按业务边界将一张或多张表组成**迁移组**，每次明确指定要升级或回滚的迁移组。迁移版本和已应用历史以迁移组为单位。执行时根据数据库方言选择锁和事务策略。
 
 ## 首版范围
 

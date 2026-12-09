@@ -5,7 +5,7 @@ database-change 是用 Go 编写的 PostgreSQL 迁移工具，提供 CLI 和 Go 
 ## 首版范围
 
 - 支持 PostgreSQL 16–18。CLI 从本地目录读取 SQL，Go 库通过 `io/fs.FS` 支持本地目录和 `embed.FS`。
-- 用 **Diff SQL** 记录各版本的升级和回滚，用 **Table SQL** 展示每张表当前完整的目标 DDL。两类文件一起纳入版本控制。
+- 用 **Diff SQL** 记录各版本的升级和回滚，用 **Table SQL** 展示每张表当前完整的目标 DDL。两类文件一起纳入版本控制，`validate` 在离线环境验证两者的结构一致性。
 - 首版支持事务内的表结构变更和集合内的数据变更。MySQL、SQLite、远程迁移源、非事务 DDL、已有数据库的迁移历史导入，以及自动编排不同集合之间的升级顺序留待后续版本。
 - Diff SQL 沿用 `golang-migrate` 的 `.up.sql` 和 `.down.sql` 文件命名，数据库中的迁移历史按集合独立管理。 [golang-migrate](https://github.com/golang-migrate/migrate)
 
@@ -65,36 +65,50 @@ CREATE TABLE public.invoices (
 
 版本号是集合内唯一、可存入 PostgreSQL `BIGINT` 的正整数，允许跳号，按数值排序。`0001` 与 `1` 是同一版本。同一版本必须有同名的两个方向。缺少配对、脚本为空或无法读取时，校验失败。执行前读取并校验 Diff SQL 的原始字节，实际执行复用同一份内容。
 
-## 静态解析与结构核验
+## 离线结构校验
 
-静态解析器使用 PostgreSQL 语法生成 AST，从 Table SQL 提取规范化的表结构模型，供 `schema`、`validate` 和 CI 使用。模型保留列顺序、类型、默认值、可空性、标识列、主键、唯一约束、检查约束、外键和索引。一个 Table SQL 文件包含一条与文件名对应的 `CREATE TABLE`，以及归属于该表的索引和约束语句。外键单独写成 `ALTER TABLE ... ADD CONSTRAINT`，因此可以先创建集合里的所有表，再建立互相引用的外键。解析器无法识别或模型尚未支持的结构会报告文件和位置。首个候选是 `pg_query_go`，它调用 PostgreSQL 的语法解析器，构建需要 CGO。解析依赖封装在内部包，选定版本前用支持范围内的 PostgreSQL 脚本验证。 [pg_query_go](https://github.com/pganalyze/pg_query_go)
+`validate` 只使用集合的 `changes/` 和 `ddl/`。命令在内存中从空结构叠加变更，并把结果与每张表的完整定义比较。两边一致才校验通过。在构建镜像或准备数据库之前就可以运行这项检查。
 
-解析器也分析 Diff SQL 中的语句和写入目标。它识别注释、字面量和 dollar-quoted 字符串，使用 AST 的语句位置取得原始 SQL。解析器从零开始，按版本读取正向脚本中的建表、删表和改名语句，推导每个版本的表名集合，以及该集合曾使用的表名。最新版本的表名必须与 `ddl/` 解析出的表名完全一致。回滚脚本按其所在版本校验，表名变化应恢复到该版本应用前的状态。解析出的历史表名用于归属登记，普通写入语句须指向该版本中已创建且仍存在的表。索引等派生对象按所属表校验，需要查询 PostgreSQL catalog 时，在执行该语句前核实。首版拒绝显式事务控制、无法判定写入目标的语句、跨集合的外键或分区关系，以及可能移除其他集合对象的 `DROP ... CASCADE`。已有触发器或函数可能带来间接写入，部署时应给各集合的迁移角色分配相应的对象权限，并由维护者审阅脚本。
+1. **解析 DDL。** 静态解析器将 PostgreSQL SQL 转成 AST，读取 `ddl/` 中每张表的完整定义，生成目标结构模型。每个文件有一条与文件名对应的 `CREATE TABLE`，也可以包含该表的索引和约束。集合内的跨表外键写成单独的 `ALTER TABLE ... ADD CONSTRAINT`，在所有表就绪后解析引用。
+2. **叠加正向变更。** 从空结构开始，按版本号和文件内语句顺序，将每个 `up.sql` 的结构操作应用到同一种模型中。首版覆盖建表、删表、改名，以及列、约束和索引的常用变更，同时记录每个版本应用前的结构和历史表名。可识别的数据写入语句会经过目标表校验，其数据效果不参与结构比较。
+3. **逐项对比。** 按 `schema.table` 比较表、列顺序、类型、默认值、可空性、标识列、约束和索引。通过 AST 统一排版、可确定的类型别名和定义顺序等差异，保留有结构意义的顺序。默认值、检查条件和索引表达式按规范化 AST 比较。漏写 DDL、多出的表、字段定义不一致等错误会报告对象、具体差异和能追溯到的文件位置。
+4. **校验回滚。** 从最新结构倒序应用每个 `down.sql`，将结果和该版本升级前保存的结构比较。回滚脚本应恢复对应版本的表结构。记录是否能恢复取决于实际数据和回滚脚本，离线校验的范围是结构。
 
-`validate` 离线检查命名、配对、SQL 语法、表归属和最新表名是否与 `ddl/` 一致。它不执行 SQL。`schema` 读取 Table SQL 并输出最新目标结构，同时支持 JSON。实际数据库可能停在某个中间版本，`status` 从数据库读取该集合的已应用版本。
+例如，`0002_add_invoice_status.up.sql` 给 `public.invoices.status` 设置了 `DEFAULT 'pending'`。如果 `ddl/public.invoices.sql` 中该列缺少默认值，`validate` 会指出该列在 `changes/` 的推导结果与目标 DDL 不同，并返回退出码 `1`。
 
-CI 使用两个同版本的临时 PostgreSQL 数据库核验最新结构。第一个从零版本执行集合的全部 `up`，第二个根据 Table SQL 文件依次创建表、索引和外键。然后从两边的 PostgreSQL catalog 提取同一组结构字段，按表、列、约束和索引比较。使用同版本 PostgreSQL 规范化类型、默认值及表达式，避免仅因 SQL 表达格式不同就误报。比较覆盖目标表的缺失和多出，排除迁移元数据。CI 检查结构变更是否随新增 Diff SQL 提交，并将发布过的 Diff SQL 与基准分支比较。测试还会逐步回滚 Diff SQL，与正向执行时保存的各版本表结构比较，再重新升级。生产环境中的升级和回滚只执行 Diff SQL。
+SQL 解析和内存结构变更分别处理。首个解析器候选是基于 PostgreSQL 语法并需要 CGO 的 `pg_query_go`。首版对没有实现静态语义的 DDL、动态 SQL、无法确定写入目标的语句、跨集合的外键或分区关系，以及可能影响其他集合的 `DROP ... CASCADE` 报错。动态 SQL 无法作为离线结构变更执行。应用 SQL 前仍要核对数据库中的表归属和每个版本的执行历史，必要时查询 PostgreSQL catalog 验证索引等派生对象的归属。触发器、函数和针对实际记录的约束检查由 PostgreSQL 执行。 [pg_query_go](https://github.com/pganalyze/pg_query_go)
+
+### 在 Docker CI 中运行
+
+在已安装 `dbchange` 的 Docker 构建阶段复制迁移文件并运行校验。存在多个集合时，对每个要随应用发布的集合运行一次。
+
+~~~dockerfile
+COPY migrations/ /app/migrations/
+RUN dbchange --dir /app/migrations --collection billing validate
+~~~
+
+`validate` 无需设置 `DATABASE_URL`，也无需启动 PostgreSQL。校验失败时，`RUN` 返回非零状态，镜像构建停止。项目自身的集成测试另在临时 PostgreSQL 中执行相同的迁移，再与 Table SQL 物化出的结构比较，用真实数据库检验内存模型对 PostgreSQL 语义的实现。仓库 CI 还可对照基准分支检查已发布的 `changes/` 是否被改写。
 
 ## CLI 与 Go 库
 
-CLI 通过 `--collection` 指定操作对象，默认迁移根目录为 `./migrations`，可用 `--dir` 覆盖。连接数据库的命令从 `DATABASE_URL` 读连接串。
+CLI 通过 `--collection` 指定操作对象，默认迁移根目录为 `./migrations`，可用 `--dir` 覆盖。需要连接 PostgreSQL 的命令从 `DATABASE_URL` 读连接串。离线命令只读写本地迁移目录，这些命令无需 `DATABASE_URL`。
 
-| 命令 | 行为 |
-| --- | --- |
-| `dbchange --collection billing create add_invoice_status` | 在集合的 `changes/` 下生成一对 SQL 模板 |
-| `dbchange --collection billing validate` | 离线校验该集合的两类 SQL 及表归属 |
-| `dbchange --collection billing schema [--json]` | 输出从 `ddl/` 解析出的最新表结构 |
-| `dbchange --collection billing status [--json]` | 显示集合的已应用、待应用与历史不一致的版本 |
-| `dbchange --collection billing plan up [--steps N]` | 预览该集合的升级顺序 |
-| `dbchange --collection billing up [--steps N]` | 升级该集合的全部或最多 N 个待应用版本 |
-| `dbchange --collection billing plan down --steps N` | 预览该集合的回滚顺序 |
-| `dbchange --collection billing down --steps N` | 回滚该集合最近应用的 N 个版本 |
+| 命令 | 需要数据库 | 行为 |
+| --- | --- | --- |
+| `dbchange --collection billing create add_invoice_status` | 无需 | 在集合的 `changes/` 下生成一对 SQL 模板 |
+| `dbchange --collection billing validate` | 无需 | 在内存叠加变更，核验 `ddl/` 和回滚脚本 |
+| `dbchange --collection billing schema [--json]` | 无需 | 输出从 `ddl/` 解析出的最新目标结构 |
+| `dbchange --collection billing status [--json]` | 需要，只读 | 读取迁移历史，显示已应用、待应用和历史不一致的版本 |
+| `dbchange --collection billing plan up [--steps N]` | 需要，只读 | 根据实际已应用版本预览升级顺序 |
+| `dbchange --collection billing plan down --steps N` | 需要，只读 | 根据实际已应用版本预览回滚顺序 |
+| `dbchange --collection billing up [--steps N]` | 需要，读写 | 升级该集合的全部或最多 N 个待应用版本，写入历史 |
+| `dbchange --collection billing down --steps N` | 需要，读写 | 回滚该集合最近应用的 N 个版本，更新历史 |
 
 `create` 默认用 UTC 秒级时间生成版本，也接受 `--version`。发号和写入在集合目录的文件锁下进行。版本须大于该集合现有的最大版本，文件用独占创建，创建失败时只清理当次生成的文件。进程中断留下的半对文件由 `validate` 报出。
 
 显式传入的步数必须是正整数。无待应用版本时，`up` 成功退出。回滚数量超过该集合的已应用版本数时，执行前报错。`status` 和 `plan` 在 `REPEATABLE READ READ ONLY` 事务中查看数据库快照，执行命令持锁后重新校验状态。CLI 结果带集合 ID，失败时报告集合、版本、方向、文件名和 SQLSTATE（如有）。默认日志省略连接串、完整 SQL 和可能含有业务数据的数据库错误详情。退出码 `0` 表示成功，`2` 表示参数错误，`1` 表示其他失败。
 
-Go 根包 `dbchange` 通过 `New(source fs.FS, pool *pgxpool.Pool, opts Options) (*Runner, error)` 创建执行器。`Options.Collection` 必填，`source` 指向迁移根目录，连接池生命周期由调用方管理。CLI 和库共用同一个解析器、计划和执行器。涉及 I/O 的操作接受 `context.Context`。
+Go 根包 `dbchange` 通过 `New(source fs.FS, pool *pgxpool.Pool, opts Options) (*Runner, error)` 创建执行器。`Options.Collection` 必填，`source` 指向迁移根目录，连接池生命周期由调用方管理。纯离线调用可传入 `nil` 连接池并使用 `Validate` 和 `Schema`。需要数据库的方法在缺少连接池时返回配置错误。CLI 和库共用解析器、结构模型、计划和执行器。涉及 I/O 的操作接受 `context.Context`。
 
 ~~~go
 func (r *Runner) Validate(ctx context.Context) error
@@ -110,7 +124,7 @@ Go 接口的正向 `steps == 0` 表示全量升级，回滚需要正数。执行
 ~~~text
 cmd/dbchange/        CLI
 internal/source/    集合目录、变更脚本和表 DDL 文件
-internal/schema/    PostgreSQL 静态解析与表结构模型
+internal/schema/    PostgreSQL 静态解析、结构模型与变更叠加校验
 internal/postgres/  表归属、版本历史、锁与事务
 runner.go           Go API、迁移计划与执行编排
 docs/design.md      本文
@@ -137,6 +151,6 @@ docs/design.md      本文
 
 ## 实现与验收
 
-1. 实现集合目录扫描、版本配对及 SQL 解析。验收覆盖一表一集合、同库两个集合使用相同版本、限定表名冲突、改名及退役表、缺失 Table SQL、索引和外键解析。
+1. 实现集合目录扫描、SQL 解析与离线变更叠加。无数据库配置的验收覆盖两类 SQL 一致、缺少默认值或索引、漏删 DDL、表改名、跨表外键、回滚结构错误和无法静态解析的变更。
 2. 实现归属登记、每集合的历史和事务执行。真实数据库测试包括两个集合并行迁移、同一集合并发只执行一次、同表争抢时一方在执行前失败、回滚一个集合后其他集合的历史保持原版本。
-3. 实现 CLI 和 Go 库入口、静态 `schema` 输出及 CI 结构核验。用新增列、索引和约束的例子检查 Diff SQL 与 Table SQL 一致。表结构未同步、索引缺失、历史 Diff 被修改、中途失败及提交响应丢失都应产生可定位的错误。
+3. 实现 CLI 和 Go 库入口，验收 `create`、`validate` 和 `schema` 在没有 PostgreSQL 的 Docker 构建阶段可运行。项目集成测试用真实 PostgreSQL 对照内存结构推导，并验证历史 Diff 被修改、中途失败及提交响应丢失时的错误。

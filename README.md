@@ -109,11 +109,11 @@ The `pool` is a `*sql.DB` using the group's driver. Use `dbchange.Open` to open 
 
 ~~~sh
 go test ./...
-go test -v -run '^TestScenarios$' .
+go test -v ./test/scenarios/...
 ~~~
 
-Package tests cover SQL parsing, migration files, rollback planning, driver configuration, and the CLI. The scenario suite calls the public Go API against checked-in migration directories. It checks expected errors and verifies database state after rejected operations.
+Package tests cover SQL parsing, migration files, rollback planning, driver configuration, and the CLI. Each scenario keeps its Go test and assertions beside its own `migrations/` directory. The tests call the public Go API, check expected errors, and verify database state after rejected operations.
 
-SQLite tests use disposable local files. Set `DBCHANGE_POSTGRES_TEST_URL` and `DBCHANGE_MYSQL_TEST_URL` to include server tests. See the suite for individual scenarios and usage. [Scenario tests](testdata/scenarios/README.md)
+SQLite tests use disposable local files. Set `DBCHANGE_POSTGRES_TEST_URL` and `DBCHANGE_MYSQL_TEST_URL` to include server tests. See the suite for individual scenarios and usage. [Scenario tests](test/scenarios/README.md)
 
 [Design document (中文)](docs/design.md) · [License](LICENSE)

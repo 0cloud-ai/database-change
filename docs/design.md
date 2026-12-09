@@ -6,7 +6,7 @@ database-change 是用 Go 编写的 PostgreSQL 迁移工具，提供 CLI 和 Go 
 
 - 支持 PostgreSQL 16–18。CLI 从本地目录读取 SQL，Go 库通过 `io/fs.FS` 支持本地目录和 `embed.FS`。
 - 用 **Diff SQL** 记录各版本的升级和回滚，用 **Table SQL** 展示每张表当前完整的目标 DDL。两类文件一起纳入版本控制，`validate` 在离线环境验证两者的结构一致性。
-- 首版支持事务内的表结构变更和集合内的数据变更。MySQL、SQLite、远程迁移源、非事务 DDL、已有数据库的迁移历史导入，以及自动编排不同集合之间的升级顺序留待后续版本。
+- 首版支持事务内的表结构变更、集合内的数据变更，以及从现有表结构开始纳管。MySQL、SQLite、远程迁移源、非事务 DDL、迁移旧工具的历史记录和跨集合的自动升级编排留待后续版本。
 - Diff SQL 沿用 `golang-migrate` 的 `.up.sql` 和 `.down.sql` 文件命名，数据库中的迁移历史按集合独立管理。 [golang-migrate](https://github.com/golang-migrate/migrate)
 
 ## 表集合与目录
@@ -65,6 +65,24 @@ CREATE TABLE public.invoices (
 
 版本号是集合内唯一、可存入 PostgreSQL `BIGINT` 的正整数，允许跳号，按数值排序。`0001` 与 `1` 是同一版本。同一版本必须有同名的两个方向。缺少配对、脚本为空或无法读取时，校验失败。执行前读取并校验 Diff SQL 的原始字节，实际执行复用同一份内容。
 
+## 首次纳管现有表
+
+集合目录确定集合 ID。首次从现有 PostgreSQL 导出时，通过 `--table` 逐一指定要纳管的限定表名。这样同一个数据库中的其他应用表可继续独立管理。集合目录可以提前创建，`init` 在目录中生成首次纳管所需的文件。
+
+~~~bash
+dbchange --collection billing init \
+  --table public.invoices \
+  --table public.invoice_items
+dbchange --collection billing validate
+dbchange --collection billing adopt --version 0001
+~~~
+
+1. **`init` 导出结构。** 在只读的 `REPEATABLE READ` 事务中读取指定表的 PostgreSQL catalog，生成 `migrations/billing/ddl/<schema>.<table>.sql` 和 `migrations/billing/changes/0001_baseline.up.sql`、`0001_baseline.down.sql`。基线的正向脚本使用普通 `CREATE TABLE`，可在空库建立这些表，已有表时由 PostgreSQL 报错。逆向脚本撤销本次建表。生成时按依赖顺序处理表、约束和索引，遇到跨集合依赖或无法完整表达的结构时报告对象。导出仅包含结构，现有业务数据留在原数据库。文件写入前先通过离线校验，已有迁移文件时退出。
+2. **`validate` 验证生成结果。** 从空结构叠加基线，确认各表与 `ddl/` 一致，并验证基线的逆向脚本能恢复空结构。生成文件可以先提交审查，再在实际要纳管的数据库上登记。
+3. **`adopt --version 0001` 登记当前状态。** 该命令只接受集合第一个纯结构版本。执行器持有集合锁，在一个事务内锁定所选表以防止并发 DDL，读取实际结构并与该基线的推导结果比较，再登记表归属和迁移历史。它把已存在的表记为达到基线版本，数据库写入限于 dbchange 元数据。结构不符、表已属于其他集合或已有冲突历史时，整次登记失败。相同基线及校验和的重复登记返回已纳管。
+
+纳管完成后，现有数据库只能回滚到基线版本。新数据库可以通过 `up` 实际执行基线脚本，并按正常的迁移规则回滚。原数据库从基线开始记录 dbchange 历史。
+
 ## 离线结构校验
 
 `validate` 只使用集合的 `changes/` 和 `ddl/`。命令在内存中从空结构叠加变更，并把结果与每张表的完整定义比较。两边一致才校验通过。在构建镜像或准备数据库之前就可以运行这项检查。
@@ -98,6 +116,8 @@ CLI 通过 `--collection` 指定操作对象，默认迁移根目录为 `./migra
 | `dbchange --collection billing create add_invoice_status` | 无需 | 在集合的 `changes/` 下生成一对 SQL 模板 |
 | `dbchange --collection billing validate` | 无需 | 在内存叠加变更，核验 `ddl/` 和回滚脚本 |
 | `dbchange --collection billing schema [--json]` | 无需 | 输出从 `ddl/` 解析出的最新目标结构 |
+| `dbchange --collection billing init --table public.invoices` | 需要，只读 | 导出指定表的 DDL，生成本地基线脚本 |
+| `dbchange --collection billing adopt --version 0001` | 需要，写元数据 | 验证现有结构并登记基线 |
 | `dbchange --collection billing status [--json]` | 需要，只读 | 读取迁移历史，显示已应用、待应用和历史不一致的版本 |
 | `dbchange --collection billing plan up [--steps N]` | 需要，只读 | 根据实际已应用版本预览升级顺序 |
 | `dbchange --collection billing plan down --steps N` | 需要，只读 | 根据实际已应用版本预览回滚顺序 |
@@ -114,6 +134,7 @@ Go 根包 `dbchange` 通过 `New(source fs.FS, pool *pgxpool.Pool, opts Options)
 func (r *Runner) Validate(ctx context.Context) error
 func (r *Runner) Schema(ctx context.Context) (Schema, error)
 func (r *Runner) Status(ctx context.Context) (Status, error)
+func (r *Runner) Adopt(ctx context.Context, version int64) error
 func (r *Runner) Plan(ctx context.Context, direction Direction, steps int) (Plan, error)
 func (r *Runner) Up(ctx context.Context, steps int) error
 func (r *Runner) Down(ctx context.Context, steps int) error
@@ -136,11 +157,11 @@ docs/design.md      本文
 
 | 表 | 主键 | 内容 |
 | --- | --- | --- |
-| `dbchange.collections` | `collection_id` | 已登记的表集合 |
+| `dbchange.collections` | `collection_id` | 已登记的表集合和纳管基线版本（如有） |
 | `dbchange.table_owners` | `(schema_name, table_name)` | 表名所属的集合，包括为未来迁移和回滚保留的表名 |
 | `dbchange.migration_history` | `(collection_id, version)` | 版本名、两个方向的 SHA-256 和应用时间 |
 
-每个集合已应用的版本必须与自身 Diff SQL 排序后的前缀一致。删改已应用的 Diff SQL、校验和变化，或在前缀中插入旧版本，都会阻止执行。当前 checkpoint 由该集合历史中的最大版本得出，历史为空时表示尚未应用迁移。
+每个集合已应用的版本必须与自身 Diff SQL 排序后的前缀一致。删改已应用的 Diff SQL、校验和变化，或在前缀中插入旧版本，都会阻止执行。当前 checkpoint 由该集合历史中的最大版本得出，历史为空时表示尚未应用迁移。对纳管过的集合，预览和执行回滚时都检查目标版本是否达到登记的基线。
 
 1. 执行器先校验文件和参数。元数据缺失时，使用单独的数据库级事务锁初始化它，持锁后再次检查 schema 和表是否已由其他进程创建。初始化事务结束即释放该锁。后续迁移批次使用各自集合的会话级 advisory lock。集合锁键来自 `dbchange:collection:<id>` 的 SHA-256 前 8 字节，以大端有符号整数解释。初始化锁与集合锁使用 PostgreSQL 的两种独立键空间。 [PostgreSQL advisory locks](https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS)
 2. 在专用连接上持有集合锁，重新读取归属与历史。存在待执行版本时，`up` 在单个事务中按限定表名排序登记从版本变更推导出的新表名。已登记的历史表名在回滚至零版本后依然保留。唯一主键保证两个集合同时登记同一张表时，至多有一个成功，另一方在执行迁移 SQL 前报错。`down` 使用既有登记。已提交的归属在迁移失败时保留，重试时可复用。获取执行锁及登记时的归属争用都有可取消的超时，默认 30 秒。
@@ -152,5 +173,5 @@ docs/design.md      本文
 ## 实现与验收
 
 1. 实现集合目录扫描、SQL 解析与离线变更叠加。无数据库配置的验收覆盖两类 SQL 一致、缺少默认值或索引、漏删 DDL、表改名、跨表外键、回滚结构错误和无法静态解析的变更。
-2. 实现归属登记、每集合的历史和事务执行。真实数据库测试包括两个集合并行迁移、同一集合并发只执行一次、同表争抢时一方在执行前失败、回滚一个集合后其他集合的历史保持原版本。
+2. 实现归属登记、每集合的历史和事务执行。真实数据库测试包括两个集合并行迁移、同一集合并发只执行一次、同表争抢时一方在执行前失败、回滚一个集合后其他集合的历史保持原版本。纳管测试覆盖只导出显式指定的表、结构漂移时拒绝登记、相同基线可安全重试和禁止回滚到基线之前。
 3. 实现 CLI 和 Go 库入口，验收 `create`、`validate` 和 `schema` 在没有 PostgreSQL 的 Docker 构建阶段可运行。项目集成测试用真实 PostgreSQL 对照内存结构推导，并验证历史 Diff 被修改、中途失败及提交响应丢失时的错误。

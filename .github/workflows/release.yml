@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish (for example, v0.0.1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      DBCHANGE_POSTGRES_TEST_URL: postgres://dbchange:dbchange-test@127.0.0.1:5432/dbchange?sslmode=disable
+      DBCHANGE_MYSQL_TEST_URL: mysql://dbchange:dbchange-test@127.0.0.1:3306/dbchange
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: dbchange
+          POSTGRES_PASSWORD: dbchange-test
+          POSTGRES_DB: dbchange
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U dbchange -d dbchange"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: dbchange-root-test
+          MYSQL_USER: dbchange
+          MYSQL_PASSWORD: dbchange-test
+          MYSQL_DATABASE: dbchange
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping --protocol=tcp -h 127.0.0.1 --silent"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - name: Validate release tag
+        run: '[[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+      - name: Run Go and database scenario tests
+        run: go test -race -count=1 ./...
+      - name: Build release archives
+        run: bash scripts/build-release.sh "$RELEASE_TAG"
+      - name: Smoke test the Linux archive
+        run: |
+          work=$(mktemp -d)
+          tar -xzf "dist/dbchange-$RELEASE_TAG-linux-amd64.tar.gz" -C "$work"
+          test "$("$work/dbchange" version)" = "$RELEASE_TAG"
+          "$work/dbchange" --dir test/scenarios/offline/migrations validate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-binaries
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-binaries
+          path: dist
+      - name: Verify release assets
+        working-directory: dist
+        run: |
+          for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            test -s "dbchange-$RELEASE_TAG-$platform.tar.gz"
+          done
+          for platform in windows-amd64 windows-arm64; do
+            test -s "dbchange-$RELEASE_TAG-$platform.zip"
+          done
+          test "$(wc -l < SHA256SUMS)" -eq 6
+          sha256sum --strict --check SHA256SUMS
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == false ]]; then
+              echo "Release $RELEASE_TAG is already published"
+              exit 0
+            fi
+          else
+            notes="docs/releases/$RELEASE_TAG.md"
+            if [[ -f "$notes" ]]; then
+              gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG" --notes-file "$notes"
+            else
+              gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG" --generate-notes
+            fi
+          fi
+          gh release upload "$RELEASE_TAG" dist/* --clobber
+          gh release edit "$RELEASE_TAG" --draft=false

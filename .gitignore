@@ -1,3 +1,4 @@
 /dbchange
 /dbchange.exe
 .dbchange.lock
+/dist/

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 
@@ -39,7 +40,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return nil
 	}
 	if o.command == "version" {
-		fmt.Fprintln(out, version)
+		fmt.Fprintln(out, buildVersion())
 		return nil
 	}
 	absolute, err := filepath.Abs(dir)
@@ -227,7 +228,17 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	return nil
 }
 
-var version = "dev"
+var version string
+
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

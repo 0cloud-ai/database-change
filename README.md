@@ -12,6 +12,8 @@ Use Go 1.23 or later. The CLI builds without CGO.
 go install github.com/0cloud-ai/database-change/cmd/dbchange@latest
 ~~~
 
+Prebuilt archives for Linux, macOS, and Windows are available with SHA-256 checksums. [GitHub Releases](https://github.com/0cloud-ai/database-change/releases)
+
 For a local checkout, use `go build ./cmd/dbchange`.
 
 ## Quick start
@@ -115,5 +117,11 @@ go test -v ./test/scenarios/...
 Package tests cover SQL parsing, migration files, rollback planning, driver configuration, and the CLI. Each scenario keeps its Go test and assertions beside its own `migrations/` directory. The tests call the public Go API, check expected errors, and verify database state after rejected operations.
 
 SQLite tests use disposable local files. Set `DBCHANGE_POSTGRES_TEST_URL` and `DBCHANGE_MYSQL_TEST_URL` to include server tests. See the suite for individual scenarios and usage. [Scenario tests](test/scenarios/README.md)
+
+## Releases
+
+Pushing a version tag such as `v0.0.1` runs the release workflow. It tests PostgreSQL, MySQL, and SQLite, then packages the CLI for Linux, macOS, and Windows. Each OS has AMD64 and ARM64 archives. GitHub publishes the archives and `SHA256SUMS` after verification.
+
+Use `bash scripts/build-release.sh v0.0.1` to build the same archive set on Linux. An existing tag can be retried using the Release workflow's manual dispatch.
 
 [Design document (中文)](docs/design.md) · [License](LICENSE)

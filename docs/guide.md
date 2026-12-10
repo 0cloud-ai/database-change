@@ -162,7 +162,7 @@ dbchange --dir ./migrations/billing plan up
 
 ## Go integration
 
-Use an `io/fs.FS` for the same group files used by the CLI. This example embeds the quick start's SQLite group. Put its `migrations/` directory next to the Go source. [Quick start](../README.md#quick-start)
+Use an `io/fs.FS` for the same group files used by the CLI. This example embeds the quick start's SQLite group. Copy `examples/sqlite/migrations/` to a directory named `migrations/` next to the Go source. [Quick start](../README.md#quick-start)
 
 ~~~go
 package billing

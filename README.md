@@ -2,22 +2,58 @@
 
 [简体中文](README.zh-CN.md) · [Releases](https://github.com/0cloud-ai/database-change/releases)
 
-**SQL migrations by table group for PostgreSQL, MySQL, and SQLite.**
+**SQL migrations by table group for PostgreSQL, MySQL, and SQLite.** Keep the full desired table definition in `ddl/` and put each version's upgrade and rollback in `changes/`.
 
-Use the `dbchange` CLI in a deploy job or run the same migrations from Go. Give each application its own migration group, even when several applications share a database. Keep a complete definition of each table beside its versioned changes so that code review shows both the change and the resulting schema.
+## Write a migration
 
-![Architecture showing the CLI and Go API feeding a shared runner, with offline validation and online database execution](docs/images/architecture.svg)
+Suppose version `0001` already created `invoices(id)`. To add a `status` column in version `0002`, commit these three files in the `billing` group.
 
-## What you can do
+**`ddl/invoices.sql`** shows the complete desired table after this change.
 
-- **Validate before deploying.** Apply the changes to an in-memory schema, compare it with `ddl/`, and check the inverse scripts. Run this in CI without a database.
-- **Deploy groups independently.** Each group has its own checkpoint and table ownership. Groups can share a database or use separate databases.
-- **Start from an existing schema.** Export selected tables and adopt a verified baseline before applying new migrations.
-- **Roll back with an older application image.** Select a target version and replay the original rollback scripts from database history.
+~~~sql
+CREATE TABLE invoices (
+    id integer PRIMARY KEY,
+    status text NOT NULL DEFAULT 'pending'
+);
+~~~
+
+**`changes/0002_add_status.up.sql`** adds the column to an existing database.
+
+~~~sql
+ALTER TABLE invoices ADD COLUMN status text NOT NULL DEFAULT 'pending';
+~~~
+
+**`changes/0002_add_status.down.sql`** restores the previous schema by removing the column.
+
+~~~sql
+ALTER TABLE invoices DROP COLUMN status;
+~~~
+
+Keep the original `0001` scripts. They still describe the first version. The group directory now looks like this. [Browse the complete SQLite example](examples/sqlite/migrations/billing)
+
+~~~text
+migrations/billing/
+├── group.json
+├── ddl/
+│   └── invoices.sql
+└── changes/
+    ├── 0001_create_invoices.up.sql
+    ├── 0001_create_invoices.down.sql
+    ├── 0002_add_status.up.sql
+    └── 0002_add_status.down.sql
+~~~
+
+`validate` replays the `up.sql` files in version order, compares the result with `ddl/`, and checks that each `down.sql` restores its previous schema. It runs without database credentials. For example, if the upgrade sets the default to `'pending'` and `ddl/invoices.sql` says `'draft'`, validation reports the difference.
+
+~~~text
+changes and ddl disagree: table main.invoices column status differs at position 2
+~~~
+
+At deployment, `up` executes the pending upgrade scripts. `down` runs the corresponding rollback scripts in reverse order. The `ddl/` files describe the expected final schema for validation and review.
 
 ## Install
 
-Prebuilt archives cover Linux, macOS, and Windows on AMD64 and ARM64. Go installation requires Go 1.23 or later and builds without CGO. [Release downloads](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.1) · [Archive verification](docs/guide.md#installation)
+Use Go 1.23 or later. Prebuilt archives with SHA-256 checksums are available for Linux, macOS, and Windows on AMD64 and ARM64. [Release downloads](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.1) · [Archive verification](docs/guide.md#installation)
 
 ~~~sh
 go install github.com/0cloud-ai/database-change/cmd/dbchange@v0.0.1
@@ -26,41 +62,36 @@ dbchange version
 
 ## Quick start
 
-Run this in an empty working directory to create a SQLite migration group, validate it offline, apply it, and roll it back.
+Run the checked-in example in a fresh checkout. Its `group.json` selects SQLite and enables DDL-only validation.
 
 ~~~sh
-mkdir -p migrations/billing/changes migrations/billing/ddl
-printf '{"dialect":"sqlite"}\n' > migrations/billing/group.json
+git clone https://github.com/0cloud-ai/database-change.git
+cd database-change
 
-cat > migrations/billing/ddl/invoices.sql <<'SQL'
-CREATE TABLE invoices (
-    id integer PRIMARY KEY,
-    status text NOT NULL DEFAULT 'pending'
-);
-SQL
+group=./examples/sqlite/migrations/billing
+dbchange --dir "$group" validate
+export DATABASE_URL=./billing-demo.sqlite
 
-cp migrations/billing/ddl/invoices.sql migrations/billing/changes/0001_create_invoices.up.sql
-printf 'DROP TABLE invoices;\n' > migrations/billing/changes/0001_create_invoices.down.sql
-
-dbchange --dir ./migrations validate
-export DATABASE_URL=./billing.sqlite
-dbchange --dir ./migrations/billing plan up
-dbchange --dir ./migrations/billing up
-dbchange --dir ./migrations/billing status
-dbchange --dir ./migrations/billing down --steps 1
+dbchange --dir "$group" up --steps 1
+dbchange --dir "$group" up
+dbchange --dir "$group" status
+dbchange --dir "$group" down --steps 1
+dbchange --dir "$group" status
 ~~~
 
-`status` reports checkpoint `1` after the upgrade. The rollback drops the example table. Each subsequent schema change needs matching `.up.sql`, `.down.sql`, and updated table definitions.
+The first `up` applies version `1` and creates `invoices`. The second applies version `2`, so `status` reports checkpoint `2`. The rollback removes `status`, keeps the original table, and returns the group to checkpoint `1`.
 
-## Documentation
+## Deployment and integration
 
-| Topic | What it covers |
-| --- | --- |
-| [CLI and migration files](docs/guide.md#command-reference) | Commands, `--dir`, and the layout of a group |
-| [Deployment and Docker CI](docs/guide.md#deployment) | Database URLs, offline builds, and groups on different databases |
-| [Adoption and rollback](docs/guide.md#existing-databases) | Existing schemas, earlier releases, and MySQL recovery |
-| [Go integration](docs/guide.md#go-integration) | `embed.FS`, offline validation, and migration execution |
-| [Architecture and design](docs/design.en.md) | Schema model, metadata, locking, and transaction boundaries |
+- Run `validate` during a Docker build, then run `up` against the deployment database. Each group keeps its own checkpoint, even when groups share a database. [Deployment and Docker CI](docs/guide.md#deployment)
+- Run the same migration files from the CLI or embed them in an application with `embed.FS`. [Go integration](docs/guide.md#go-integration)
+- Adopt existing tables as a baseline. Roll back to an older application release using SQL archived in the migration history. [Adoption](docs/guide.md#existing-databases) · [Rollback](docs/guide.md#rollback)
+
+## Architecture
+
+![The CLI and Go API share a runner for offline schema validation and online database execution](docs/images/architecture.svg)
+
+The CLI and Go API share the source loader, schema model, and migration runner. PostgreSQL, MySQL, and SQLite provide engine-specific locking and transaction behavior. [Architecture and design](docs/design.en.md) · [CLI reference](docs/guide.md#command-reference)
 
 ## Development
 
@@ -70,6 +101,4 @@ go test ./...
 go test -v ./test/scenarios/...
 ~~~
 
-Use disposable PostgreSQL and MySQL test databases via `DBCHANGE_POSTGRES_TEST_URL` and `DBCHANGE_MYSQL_TEST_URL` to include their online scenarios. Pushing a version tag runs the release workflow and publishes verified archives. [Scenario tests](test/scenarios/README.md) · [Release workflow](.github/workflows/release.yml) · [License](LICENSE)
-
-Build release archives locally with `bash scripts/build-release.sh v0.0.1`. To retry an existing tag, dispatch the Release workflow manually.
+Set `DBCHANGE_POSTGRES_TEST_URL` and `DBCHANGE_MYSQL_TEST_URL` to disposable test databases to include their online scenarios. Pushing a version tag runs the release workflow. Build the archives locally with `bash scripts/build-release.sh v0.0.1`. [Scenario tests](test/scenarios/README.md) · [Release workflow](.github/workflows/release.yml) · [License](LICENSE)

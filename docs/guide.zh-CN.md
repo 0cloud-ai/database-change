@@ -162,7 +162,7 @@ dbchange --dir ./migrations/billing plan up
 
 ## Go 接入
 
-通过 `io/fs.FS` 使用和 CLI 相同的迁移文件。下面的例子嵌入快速开始中的 SQLite 迁移组。将 `migrations/` 放在 Go 源文件旁。 [快速开始](../README.zh-CN.md#快速开始)
+通过 `io/fs.FS` 使用和 CLI 相同的迁移文件。下面的例子嵌入快速开始中的 SQLite 迁移组。将 `examples/sqlite/migrations/` 复制到 Go 源文件旁，目录名保持为 `migrations/`。 [快速开始](../README.zh-CN.md#快速开始)
 
 ~~~go
 package billing

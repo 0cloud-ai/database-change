@@ -84,6 +84,7 @@ The first `up` applies version `1` and creates `invoices`. The second applies ve
 ## Deployment and integration
 
 - Run `validate` during a Docker build, then run `up` against the deployment database. Each group keeps its own checkpoint, even when groups share a database. [Deployment and Docker CI](docs/guide.md#deployment)
+- If your CD engine runs migrations, use `up --from 1 --emit-json` to export the pending SQL from checkpoint 1 without connecting to the database. [Export JSON for a CD engine](docs/guide.md#export-json-for-a-cd-engine)
 - Run the same migration files from the CLI or embed them in an application with `embed.FS`. [Go integration](docs/guide.md#go-integration)
 - Adopt existing tables as a baseline. Roll back to an older application release using SQL archived in the migration history. [Adoption](docs/guide.md#existing-databases) · [Rollback](docs/guide.md#rollback)
 

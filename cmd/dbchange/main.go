@@ -71,6 +71,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return usageError(discoverErr.Error())
 	}
 	if batch {
+		if o.from != nil {
+			return usageError("--from requires a single group directory")
+		}
 		switch o.command {
 		case "create", "init", "adopt", "down", "repair":
 			return usageError(o.command + " requires a single group directory")
@@ -91,7 +94,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if o.command == "init" && o.dialect != "" {
 		dialect = o.dialect
 	}
-	online := o.command != "validate" && o.command != "schema"
+	online := o.command != "validate" && o.command != "schema" && o.from == nil
 	if online {
 		for _, d := range dirs {
 			current, err := source.Dialect(fsys, d)
@@ -131,6 +134,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		runners = append(runners, r)
+	}
+	if o.emitJSON {
+		opts := dbchange.ExportOptions{Direction: dbchange.Direction(o.command), Steps: o.steps, FromVersion: o.from}
+		if o.targetFlag {
+			opts.ToVersion = &o.target
+		}
+		plans, err := dbchange.ExportPlans(ctx, opts, runners...)
+		if err != nil {
+			return err
+		}
+		if batch {
+			return writeJSON(out, plans)
+		}
+		return writeJSON(out, plans[0])
 	}
 	first := runners[0]
 	switch o.command {

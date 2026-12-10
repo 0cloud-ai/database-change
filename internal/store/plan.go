@@ -16,7 +16,7 @@ func (db DB) Plan(ctx context.Context, q Queryer, g *source.Group, state State, 
 	if err := db.checkOwners(ctx, q, g, false); err != nil {
 		return nil, err
 	}
-	return selectChanges(g, state, direction, steps)
+	return SelectChanges(g.Changes, len(state.Applied), state.Baseline, direction, steps)
 }
 
 func checkPlanHistory(state State, g *source.Group) error {
@@ -26,28 +26,27 @@ func checkPlanHistory(state State, g *source.Group) error {
 	return checkHistory(state, g, false)
 }
 
-// selectChanges operates on an already verified history prefix.
-func selectChanges(g *source.Group, state State, direction string, steps int) ([]source.Change, error) {
-	applied := len(state.Applied)
+// SelectChanges operates on an already verified history prefix.
+func SelectChanges(all []source.Change, applied int, baseline int64, direction string, steps int) ([]source.Change, error) {
 	switch direction {
 	case "up":
 		if steps < 0 {
 			return nil, errors.New("steps must be positive")
 		}
-		end := len(g.Changes)
+		end := len(all)
 		if steps > 0 && steps < end-applied {
 			end = applied + steps
 		}
-		return g.Changes[applied:end], nil
+		return all[applied:end], nil
 	case "down":
 		if steps < 1 || steps > applied {
 			return nil, errors.New("rollback steps exceed applied versions or are not positive")
 		}
 		start := applied - steps
-		if state.Baseline != 0 && (start == 0 || g.Changes[start-1].Version < state.Baseline) {
-			return nil, fmt.Errorf("rollback would cross adoption baseline %d", state.Baseline)
+		if baseline != 0 && (start == 0 || all[start-1].Version < baseline) {
+			return nil, fmt.Errorf("rollback would cross adoption baseline %d", baseline)
 		}
-		changes := slices.Clone(g.Changes[start:applied])
+		changes := slices.Clone(all[start:applied])
 		slices.Reverse(changes)
 		return changes, nil
 	default:

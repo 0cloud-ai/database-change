@@ -79,6 +79,8 @@ dbchange --dir ./migrations validate
 | `adopt --version N` | Metadata writes | Single group | Registers a verified baseline |
 | `up [--steps N]` | Read/write | Supported | Applies pending changes |
 | `down --steps N` or `down --to N` | Read/write | Single group | Reverts recent versions or rolls back to an archived target |
+| `up [--steps N] --emit-json [--from N]` | Read-only, offline with `--from` | Supported when online | Exports ordered upgrade SQL |
+| `down (--steps N \| --to N) --emit-json [--from N]` | Read-only, offline with `--from` | Single group | Exports ordered rollback SQL |
 | `repair` | Metadata writes | Single group | Reconciles an interrupted MySQL DDL operation |
 
 `dbchange version` and `dbchange help` work without a path. Exit status `0` means success, `2` means invalid arguments, and `1` covers validation or execution failures. When a command accepts a root and `--steps N`, the limit applies to each group.
@@ -114,6 +116,46 @@ RUN dbchange --dir /app/migrations validate
 ~~~
 
 Validation needs only the files in the image. Run the separate online `up` command during deployment with the target `DATABASE_URL`.
+
+### Export JSON for a CD engine
+
+Use `--emit-json` when your deployment engine executes the SQL and manages its own migration history. Pass the engine's current checkpoint with `--from` for a single group. This mode validates the migration files and ignores `DATABASE_URL`. Use `--from 0` for a group with no applied changes.
+
+~~~sh
+dbchange --dir ./examples/sqlite/migrations/billing up --from 1 --emit-json > plan.json
+dbchange --dir ./examples/sqlite/migrations/billing down --from 2 --to 1 --emit-json > rollback.json
+~~~
+
+The upgrade command prints the following plan.
+
+~~~json
+{
+  "format_version": 1,
+  "group": "billing",
+  "dialect": "sqlite",
+  "direction": "up",
+  "from_version": 1,
+  "to_version": 2,
+  "migrations": [
+    {
+      "version": 2,
+      "name": "add_status",
+      "file": "billing/changes/0002_add_status.up.sql",
+      "sha256": "c4d485f9d38457c69a5b9ee3539e42430a9dad4c4d046b092acf126723c362e5",
+      "sql": "ALTER TABLE invoices ADD COLUMN status text NOT NULL DEFAULT 'pending';\n",
+      "statements": [
+        {"sql": "ALTER TABLE invoices ADD COLUMN status text NOT NULL DEFAULT 'pending'"}
+      ]
+    }
+  ]
+}
+~~~
+
+Each migration's `sql` preserves the original UTF-8 script, and `sha256` covers its bytes. Use either the complete script or the ordered `statements` according to your executor's interface. Reversible data statements include `expected_affected_rows` set to `1`. Migrations are sorted in execution order, ascending for `up` and descending for `down`. A no-op yields `"migrations": []` with equal start and target versions. Planning errors return a nonzero exit status and no JSON.
+
+Without `--from`, the command reads the group's checkpoint from dbchange history via `DATABASE_URL`. An online root-level `up --emit-json` returns an array of group plans. Online `down --to` can get newer rollback scripts from dbchange's archive. Offline rollback requires local migration files through the supplied checkpoint. Keep that migration bundle available if your CD engine plans rollbacks from its own history.
+
+Export runs no migration SQL and writes no dbchange history. The CD engine must recheck `from_version` before execution, handle concurrency, live database checks, transaction and recovery behavior, and advance its own checkpoint after success.
 
 ## Existing databases
 

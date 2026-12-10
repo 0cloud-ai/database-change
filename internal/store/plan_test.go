@@ -27,8 +27,7 @@ func TestPlanningUsesVersionOrderAndBaseline(t *testing.T) {
 		{name: "too many", direction: "down", applied: 1, steps: 2, wantError: "exceed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			state := State{Applied: make([]History, test.applied), Baseline: test.baseline}
-			selected, err := selectChanges(group, state, test.direction, test.steps)
+			selected, err := SelectChanges(group.Changes, test.applied, test.baseline, test.direction, test.steps)
 			if test.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), test.wantError) {
 					t.Fatalf("expected %q, got %v", test.wantError, err)

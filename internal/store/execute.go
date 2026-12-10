@@ -102,12 +102,9 @@ func (db DB) run(ctx context.Context, g *source.Group, direction string, wait ti
 				} else {
 					err = claim(q)
 				}
-			} else {
-				// A rollback checks owned tables recorded by the versions it touches.
-				err = db.checkOwners(ctx, q, g, false)
-			}
-			if err != nil {
-				return err
+				if err != nil {
+					return err
+				}
 			}
 			for _, c := range selected {
 				switch {

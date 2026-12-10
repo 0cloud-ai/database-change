@@ -16,6 +16,13 @@ func TestServerMigrationLifecycle(t *testing.T) {
 			scenariotest.OK(t, runner.Validate(ctx))
 			scenariotest.OK(t, runner.Up(ctx, 1))
 			scenariotest.Checkpoint(t, ctx, runner, 1)
+			upgrade, err := dbchange.ExportPlans(ctx, dbchange.ExportOptions{Direction: dbchange.Upward}, runner)
+			scenariotest.OK(t, err)
+			if len(upgrade) != 1 || upgrade[0].Dialect != dialect || upgrade[0].FromVersion != 1 ||
+				upgrade[0].ToVersion != 2 || len(upgrade[0].Migrations) != 1 || upgrade[0].Migrations[0].Version != 2 {
+				t.Fatalf("unexpected SQL export: %+v", upgrade)
+			}
+			scenariotest.Checkpoint(t, ctx, runner, 1)
 			scenariotest.OK(t, runner.Up(ctx, 0))
 			scenariotest.Checkpoint(t, ctx, runner, 2)
 			plan, err := runner.Plan(ctx, dbchange.Downward, 2)

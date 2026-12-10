@@ -22,6 +22,8 @@ type options struct {
 	version    int64
 	target     int64
 	targetFlag bool
+	from       *int64
+	emitJSON   bool
 	json       bool
 	name       string
 	tables     []string
@@ -37,6 +39,7 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: dbchange --dir <group-or-root> <command> [options]")
 	fmt.Fprintln(w, "Commands: create, validate, schema, init, adopt, status, plan, up, down, repair, version")
 	fmt.Fprintln(w, "Use plan up|down; up --steps N; down --steps N or --to VERSION.")
+	fmt.Fprintln(w, "Use up or down --emit-json to export SQL. Add --from VERSION to use an external checkpoint without a database.")
 	fmt.Fprintln(w, "Online commands read DATABASE_URL. init takes repeatable --table and an optional --dialect.")
 }
 
@@ -61,7 +64,7 @@ func parse(args []string) (string, options, error) {
 	args = args[1:]
 	f := flag.NewFlagSet(o.command, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	var version, target, dialect string
+	var version, target, from, dialect string
 	var tables tableFlags
 	switch o.command {
 	case "plan":
@@ -72,11 +75,13 @@ func parse(args []string) (string, options, error) {
 		args = args[1:]
 		f.BoolVar(&o.json, "json", false, "")
 		f.IntVar(&o.steps, "steps", 0, "")
-	case "up":
+	case "up", "down":
 		f.IntVar(&o.steps, "steps", 0, "")
-	case "down":
-		f.IntVar(&o.steps, "steps", 0, "")
-		f.StringVar(&target, "to", "", "")
+		f.BoolVar(&o.emitJSON, "emit-json", false, "")
+		f.StringVar(&from, "from", "", "")
+		if o.command == "down" {
+			f.StringVar(&target, "to", "", "")
+		}
 	case "status", "schema":
 		f.BoolVar(&o.json, "json", false, "")
 	case "create", "adopt":
@@ -96,12 +101,16 @@ func parse(args []string) (string, options, error) {
 	} else if f.NArg() != 0 || o.command == "create" {
 		return "", o, usageError("invalid arguments for " + o.command)
 	}
+	var fromFlag bool
 	f.Visit(func(flag *flag.Flag) {
 		if flag.Name == "steps" {
 			o.stepFlag = true
 		}
 		if flag.Name == "to" {
 			o.targetFlag = true
+		}
+		if flag.Name == "from" {
+			fromFlag = true
 		}
 	})
 	if o.stepFlag && o.steps <= 0 {
@@ -126,6 +135,16 @@ func parse(args []string) (string, options, error) {
 			return "", o, usageError("--to must be a non-negative integer")
 		}
 		o.target = v
+	}
+	if fromFlag {
+		if !o.emitJSON {
+			return "", o, usageError("--from requires --emit-json")
+		}
+		v, err := dbchange.ParseVersion(from)
+		if err != nil {
+			return "", o, usageError("--from must be a non-negative integer")
+		}
+		o.from = &v
 	}
 	o.tables, o.dialect = tables, model.Dialect(dialect)
 	if o.dialect != "" && !o.dialect.Valid() {

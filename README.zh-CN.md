@@ -84,6 +84,7 @@ dbchange --dir "$group" status
 ## 部署和接入
 
 - Docker 构建时运行 `validate`，部署时对目标数据库运行 `up`。多个应用共库时，每个迁移组仍有自己的 checkpoint。 [部署与 Docker CI](docs/guide.zh-CN.md#部署)
+- 如果已有 CD 引擎执行数据库变更，可以用 `up --from 1 --emit-json` 离线导出 checkpoint 1 之后待执行的 SQL。 [为 CD 引擎导出 JSON](docs/guide.zh-CN.md#为-cd-引擎导出-json)
 - 同一份迁移文件既可以给 CLI 使用，也可以通过 `embed.FS` 嵌入 Go 应用。 [Go 接入](docs/guide.zh-CN.md#go-接入)
 - 可以把现有表纳管为基线，也可以使用历史中归档的 SQL 回退旧应用版本。 [纳管](docs/guide.zh-CN.md#纳管现有数据库) · [回滚](docs/guide.zh-CN.md#回滚)
 

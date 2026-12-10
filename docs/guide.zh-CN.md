@@ -79,6 +79,8 @@ dbchange --dir ./migrations validate
 | `adopt --version N` | 写入元数据 | 单组 | 登记已核对的基线 |
 | `up [--steps N]` | 读写 | 支持 | 执行待应用迁移 |
 | `down --steps N` 或 `down --to N` | 读写 | 单组 | 撤销最近版本，或用归档脚本回到目标版本 |
+| `up [--steps N] --emit-json [--from N]` | 只读，指定 `--from` 后离线 | 在线时支持 | 按执行顺序导出升级 SQL |
+| `down (--steps N \| --to N) --emit-json [--from N]` | 只读，指定 `--from` 后离线 | 单组 | 按执行顺序导出回滚 SQL |
 | `repair` | 写入元数据 | 单组 | 核对并恢复中断的 MySQL DDL 记录 |
 
 `dbchange version` 和 `dbchange help` 可以不传路径。退出码 `0` 表示成功，`2` 表示参数错误，`1` 表示校验或执行失败。对根目录使用支持 `--steps N` 的命令时，步数按组计算。
@@ -114,6 +116,46 @@ RUN dbchange --dir /app/migrations validate
 ~~~
 
 校验只读取镜像中的文件。部署时另行运行 `up`，并传入目标 `DATABASE_URL`。
+
+### 为 CD 引擎导出 JSON
+
+如果部署系统负责执行 SQL 和维护迁移记录，可以用 `--emit-json` 生成本次的执行计划。对单个组传入 `--from`，使用 CD 引擎记录的当前 checkpoint。该模式校验本地迁移文件，忽略 `DATABASE_URL`。从未应用过迁移的组使用 `--from 0`。
+
+~~~sh
+dbchange --dir ./examples/sqlite/migrations/billing up --from 1 --emit-json > plan.json
+dbchange --dir ./examples/sqlite/migrations/billing down --from 2 --to 1 --emit-json > rollback.json
+~~~
+
+第一条命令会输出以下升级计划。
+
+~~~json
+{
+  "format_version": 1,
+  "group": "billing",
+  "dialect": "sqlite",
+  "direction": "up",
+  "from_version": 1,
+  "to_version": 2,
+  "migrations": [
+    {
+      "version": 2,
+      "name": "add_status",
+      "file": "billing/changes/0002_add_status.up.sql",
+      "sha256": "c4d485f9d38457c69a5b9ee3539e42430a9dad4c4d046b092acf126723c362e5",
+      "sql": "ALTER TABLE invoices ADD COLUMN status text NOT NULL DEFAULT 'pending';\n",
+      "statements": [
+        {"sql": "ALTER TABLE invoices ADD COLUMN status text NOT NULL DEFAULT 'pending'"}
+      ]
+    }
+  ]
+}
+~~~
+
+每个迁移的 `sql` 保留 UTF-8 原始脚本，`sha256` 对应脚本原始字节。CD 引擎可以按自身接口使用完整脚本，或逐条执行 `statements`。受支持的可逆 DML 会通过 `expected_affected_rows` 标注预期影响一行。升级按版本升序，回滚按版本降序。没有待执行项时，起止版本相同，`migrations` 为 `[]`。计划生成失败时，命令返回非零退出码，标准输出无 JSON。
+
+省略 `--from` 时，命令通过 `DATABASE_URL` 从 dbchange 历史读取组 checkpoint。在线用根目录执行 `up --emit-json` 会返回多个组计划组成的数组。在线执行 `down --to` 时，可以从 dbchange 历史归档读取更新版本的回滚脚本。离线回滚需要本地迁移文件覆盖到 `--from` 指定的版本。CD 引擎自己维护迁移历史时，需要保留这份迁移文件用于回滚。
+
+导出过程不执行迁移 SQL，也不写入 dbchange 历史。CD 引擎应在执行前确认 `from_version` 仍是当前 checkpoint，负责并发控制、数据库运行时检查、事务和失败恢复，并在执行成功后推进自己的 checkpoint。
 
 ## 纳管现有数据库
 

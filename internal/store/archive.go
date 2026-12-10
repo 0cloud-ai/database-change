@@ -19,51 +19,59 @@ func (db DB) DownTo(ctx context.Context, g *source.Group, version int64, wait ti
 		return errors.New("target version must be non-negative")
 	}
 	return db.run(ctx, g, "down", wait, func(ctx context.Context, q Queryer, state State) ([]source.Change, error) {
-		if state.Journal != nil {
-			return nil, errors.New("resolve interrupted migration before rollback")
-		}
-		if err := checkHistory(state, g, true); err != nil {
-			return nil, err
-		}
-		if version < state.Baseline {
-			return nil, fmt.Errorf("rollback would cross adoption baseline %d", state.Baseline)
-		}
-		start := 0
-		if version > 0 {
-			i := slices.IndexFunc(state.Applied, func(h History) bool { return h.Version == version })
-			if i < 0 || i >= len(g.Changes) {
-				return nil, errors.New("target version must be applied and present in the local group")
-			}
-			start = i + 1
-		}
-		if start == len(state.Applied) {
-			return nil, nil
-		}
-		changes := make([]source.Change, 0, len(state.Applied))
-		for _, record := range state.Applied {
-			up, err := archived(g.Dialect, record.Version, "up", record.UpSQL, record.UpSHA)
-			if err != nil {
-				return nil, err
-			}
-			down, err := archived(g.Dialect, record.Version, "down", record.DownSQL, record.DownSHA)
-			if err != nil {
-				return nil, err
-			}
-			changes = append(changes, source.Change{Version: record.Version, Name: record.Name, Up: up, Down: down})
-		}
-		_, owned, err := source.Replay(ctx, g.Config, changes)
-		if err != nil {
-			return nil, fmt.Errorf("validate migration archive: %w", err)
-		}
-		recovered := *g
-		recovered.Owned = owned
-		if err = db.checkOwners(ctx, q, &recovered, true); err != nil {
-			return nil, err
-		}
-		selected := changes[start:]
-		slices.Reverse(selected)
-		return selected, nil
+		return db.PlanDownTo(ctx, q, g, state, version)
 	})
+}
+
+// PlanDownTo selects archived rollback scripts against a verified history prefix.
+func (db DB) PlanDownTo(ctx context.Context, q Queryer, g *source.Group, state State, version int64) ([]source.Change, error) {
+	if state.Journal != nil {
+		return nil, errors.New("resolve interrupted migration before rollback")
+	}
+	if err := checkHistory(state, g, true); err != nil {
+		return nil, err
+	}
+	if version < state.Baseline {
+		return nil, fmt.Errorf("rollback would cross adoption baseline %d", state.Baseline)
+	}
+	start := 0
+	if version > 0 {
+		i := slices.IndexFunc(state.Applied, func(h History) bool { return h.Version == version })
+		if i < 0 || i >= len(g.Changes) {
+			return nil, errors.New("target version must be applied and present in the local group")
+		}
+		start = i + 1
+	}
+	if start == len(state.Applied) {
+		return nil, nil
+	}
+	changes := make([]source.Change, 0, len(state.Applied))
+	for _, record := range state.Applied {
+		up, err := archived(g.Dialect, record.Version, "up", record.UpSQL, record.UpSHA)
+		if err != nil {
+			return nil, err
+		}
+		down, err := archived(g.Dialect, record.Version, "down", record.DownSQL, record.DownSHA)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, source.Change{Version: record.Version, Name: record.Name, Up: up, Down: down})
+	}
+	_, owned, err := source.Replay(ctx, g.Config, changes)
+	if err != nil {
+		return nil, fmt.Errorf("validate migration archive: %w", err)
+	}
+	recovered := *g
+	recovered.Owned = owned
+	if err = db.checkOwners(ctx, q, &recovered, true); err != nil {
+		return nil, err
+	}
+	if err := db.checkOwners(ctx, q, g, false); err != nil {
+		return nil, err
+	}
+	selected := changes[start:]
+	slices.Reverse(selected)
+	return selected, nil
 }
 
 func archived(d model.Dialect, version int64, direction, text, sha string) (source.Script, error) {

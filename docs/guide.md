@@ -77,6 +77,8 @@ dbchange --dir ./migrations validate
 | `plan down --steps N [--json]` | Read-only | Supported | Previews rollback by step count |
 | `init --table NAME [--table NAME ...] [--dialect D]` | Read-only | Single group | Exports table definitions and baseline scripts |
 | `adopt --version N` | Metadata writes | Single group | Registers a verified baseline |
+| `migrate [--to N]` | Read/write | Supported without `--to` | Automatically upgrades or rolls back to the target |
+| `migrate [--to N] --emit-json [--from N]` | Read-only, offline with `--from` | Supported when online without `--to` | Exports the SQL needed to reach the target |
 | `up [--steps N]` | Read/write | Supported | Applies pending changes |
 | `down --steps N` or `down --to N` | Read/write | Single group | Reverts recent versions or rolls back to an archived target |
 | `up [--steps N] --emit-json [--from N]` | Read-only, offline with `--from` | Supported when online | Exports ordered upgrade SQL |
@@ -105,6 +107,23 @@ DATABASE_URL="$BILLING_DATABASE_URL" dbchange --dir ./migrations/billing up
 ~~~
 
 For a shared database, a root-level `up` checks all selected groups before applying changes in group ID order. If a database operation fails after some groups have completed, those groups retain their committed checkpoints. Use `status` to see where to resume.
+
+### Deploy to a target version
+
+Build `migrate` from the source on `main` with `go install ./cmd/dbchange`. Use the same deployment command with the migration files packaged in the new or previous application image.
+
+~~~sh
+dbchange --dir ./migrations/billing migrate
+~~~
+
+The target defaults to the latest local version. With a single group, pass `--to N` to select a specific local version. A higher target applies upgrades, a lower target rolls back, and an equal target executes no migration SQL. When an older image lacks the newer scripts, online rollback reads them from the database's migration archive. History checks and the adoption baseline still apply. An empty migration directory can roll an applied group back to zero only with an explicit `--to 0`.
+
+~~~sh
+dbchange --dir ./migrations/billing migrate --to 2 --emit-json
+dbchange --dir ./migrations/billing migrate --from 1 --emit-json > plan.json
+~~~
+
+The exported plan's `direction` is `up`, `down`, or `none`. With `--from`, the command uses the supplied checkpoint offline and requires local files through that version. An online root-level run uses each group's latest local version. JSON export returns an array of plans. Direct execution checks all plans before running each group in order.
 
 ### Docker CI
 

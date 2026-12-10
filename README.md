@@ -83,6 +83,7 @@ The first `up` applies version `1` and creates `invoices`. The second applies ve
 
 ## Deployment and integration
 
+- Use `migrate` to deploy or roll back with the same command. It selects the direction from the database checkpoint and the migration files in the image. [Deploy to a target version](docs/guide.md#deploy-to-a-target-version)
 - Run `validate` during a Docker build, then run `up` against the deployment database. Each group keeps its own checkpoint, even when groups share a database. [Deployment and Docker CI](docs/guide.md#deployment)
 - If your CD engine runs migrations, use `up --from 1 --emit-json` to export the pending SQL from checkpoint 1 without connecting to the database. [Export JSON for a CD engine](docs/guide.md#export-json-for-a-cd-engine)
 - Run the same migration files from the CLI or embed them in an application with `embed.FS`. [Go integration](docs/guide.md#go-integration)

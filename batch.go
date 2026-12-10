@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/0cloud-ai/database-change/internal/source"
 	"github.com/0cloud-ai/database-change/internal/store"
@@ -56,6 +57,56 @@ func ValidateAll(ctx context.Context, runners ...*Runner) error {
 	return errors.Join(problems...)
 }
 
+// MigrateAll brings each group to the latest local version or one group to an explicit target.
+func MigrateAll(ctx context.Context, target *int64, runners ...*Runner) error {
+	if target != nil {
+		if len(runners) != 1 {
+			return errors.New("an explicit target requires a single group")
+		}
+		if *target < 0 {
+			return errors.New("target version must be non-negative")
+		}
+	}
+	db, err := shared(runners)
+	if err != nil {
+		return err
+	}
+	groups, err := loadBatch(ctx, runners)
+	if err != nil {
+		return err
+	}
+	if len(groups) > 1 {
+		err = db.Read(ctx, func(tx store.Queryer) error {
+			for _, g := range groups {
+				state, err := db.State(ctx, tx, g.ID)
+				if err != nil {
+					return fmt.Errorf("group %s: %w", g.ID, err)
+				}
+				if _, err := db.PlanTo(ctx, tx, g, state, nil); err != nil {
+					return fmt.Errorf("group %s: %w", g.ID, err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	for i, g := range groups {
+		if err := db.Migrate(ctx, g, target, runners[i].opts.LockTimeout); err != nil {
+			if i+1 == len(groups) {
+				return fmt.Errorf("group %s: %w", g.ID, err)
+			}
+			var remaining []string
+			for _, next := range groups[i+1:] {
+				remaining = append(remaining, next.ID)
+			}
+			return fmt.Errorf("group %s: %w\nunstarted: %s", g.ID, err, strings.Join(remaining, ", "))
+		}
+	}
+	return nil
+}
+
 func Plans(ctx context.Context, direction Direction, steps int, runners ...*Runner) ([]Plan, error) {
 	db, err := shared(runners)
 	if err != nil {
@@ -105,10 +156,7 @@ func Statuses(ctx context.Context, runners ...*Runner) ([]Status, error) {
 			if err != nil {
 				return err
 			}
-			s := Status{State: state, Pending: []Version{}}
-			if len(state.Applied) > 0 {
-				s.Checkpoint = state.Applied[len(state.Applied)-1].Version
-			}
+			s := Status{State: state, Checkpoint: state.Checkpoint(), Pending: []Version{}}
 			selected, err := db.Plan(ctx, tx, g, state, "up", 0)
 			if err != nil {
 				s.Mismatch = err.Error()

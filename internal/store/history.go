@@ -35,6 +35,13 @@ type State struct {
 	Journal  *Journal  `json:"interrupted,omitempty"`
 }
 
+func (s State) Checkpoint() int64 {
+	if len(s.Applied) == 0 {
+		return 0
+	}
+	return s.Applied[len(s.Applied)-1].Version
+}
+
 func (db DB) State(ctx context.Context, q Queryer, id string) (State, error) {
 	out := State{Group: id, Applied: []History{}}
 	g, _, h, j := db.names()

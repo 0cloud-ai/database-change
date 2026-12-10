@@ -74,6 +74,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if o.from != nil {
 			return usageError("--from requires a single group directory")
 		}
+		if o.command == "migrate" && o.targetFlag {
+			return usageError("--to requires a single group directory")
+		}
 		switch o.command {
 		case "create", "init", "adopt", "down", "repair":
 			return usageError(o.command + " requires a single group directory")
@@ -135,11 +138,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		runners = append(runners, r)
 	}
+	var target *int64
+	if o.targetFlag {
+		target = &o.target
+	}
 	if o.emitJSON {
-		opts := dbchange.ExportOptions{Direction: dbchange.Direction(o.command), Steps: o.steps, FromVersion: o.from}
-		if o.targetFlag {
-			opts.ToVersion = &o.target
-		}
+		opts := dbchange.ExportOptions{Direction: o.direction, Steps: o.steps, FromVersion: o.from, ToVersion: target}
 		plans, err := dbchange.ExportPlans(ctx, opts, runners...)
 		if err != nil {
 			return err
@@ -217,6 +221,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			}
 		}
 		return err
+	case "migrate":
+		if err := dbchange.MigrateAll(ctx, target, runners...); err != nil {
+			return err
+		}
+		for _, d := range dirs {
+			fmt.Fprintf(out, "%s: at target version\n", filepath.Base(d))
+		}
 	case "up":
 		if batch {
 			if _, err := dbchange.Plans(ctx, dbchange.Upward, o.steps, runners...); err != nil {

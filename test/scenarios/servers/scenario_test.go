@@ -30,6 +30,15 @@ func TestServerMigrationLifecycle(t *testing.T) {
 			scenariotest.PlanVersions(t, plan, 2, 1)
 			scenariotest.OK(t, runner.Down(ctx, 2))
 			scenariotest.Checkpoint(t, ctx, runner, 0)
+
+			scenariotest.OK(t, dbchange.MigrateAll(ctx, nil, runner))
+			scenariotest.Checkpoint(t, ctx, runner, 2)
+			target := int64(1)
+			scenariotest.OK(t, dbchange.MigrateAll(ctx, &target, runner))
+			scenariotest.Checkpoint(t, ctx, runner, 1)
+			target = 0
+			scenariotest.OK(t, dbchange.MigrateAll(ctx, &target, runner))
+			scenariotest.Checkpoint(t, ctx, runner, 0)
 		})
 	}
 }

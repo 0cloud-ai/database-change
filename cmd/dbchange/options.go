@@ -37,9 +37,10 @@ func (t *tableFlags) Set(s string) error { *t = append(*t, s); return nil }
 
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: dbchange --dir <group-or-root> <command> [options]")
-	fmt.Fprintln(w, "Commands: create, validate, schema, init, adopt, status, plan, up, down, repair, version")
+	fmt.Fprintln(w, "Commands: create, validate, schema, init, adopt, status, migrate, plan, up, down, repair, version")
+	fmt.Fprintln(w, "Use migrate [--to VERSION] to upgrade or roll back to the target (default: latest local version).")
 	fmt.Fprintln(w, "Use plan up|down; up --steps N; down --steps N or --to VERSION.")
-	fmt.Fprintln(w, "Use up or down --emit-json to export SQL. Add --from VERSION to use an external checkpoint without a database.")
+	fmt.Fprintln(w, "Use migrate --emit-json to export SQL. Add --from VERSION to use an external checkpoint without a database.")
 	fmt.Fprintln(w, "Online commands read DATABASE_URL. init takes repeatable --table and an optional --dialect.")
 }
 
@@ -75,11 +76,16 @@ func parse(args []string) (string, options, error) {
 		args = args[1:]
 		f.BoolVar(&o.json, "json", false, "")
 		f.IntVar(&o.steps, "steps", 0, "")
-	case "up", "down":
-		f.IntVar(&o.steps, "steps", 0, "")
+	case "migrate", "up", "down":
+		o.direction = dbchange.Direction(o.command)
+		if o.command == "migrate" {
+			o.direction = dbchange.Automatic
+		} else {
+			f.IntVar(&o.steps, "steps", 0, "")
+		}
 		f.BoolVar(&o.emitJSON, "emit-json", false, "")
 		f.StringVar(&from, "from", "", "")
-		if o.command == "down" {
+		if o.command != "up" {
 			f.StringVar(&target, "to", "", "")
 		}
 	case "status", "schema":

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"unicode/utf8"
 
 	"github.com/0cloud-ai/database-change/internal/source"
@@ -17,7 +16,7 @@ type ExportOptions struct {
 	Steps     int
 	// FromVersion supplies a single group's checkpoint instead of reading the database.
 	FromVersion *int64
-	// ToVersion selects an exact rollback target instead of Steps.
+	// ToVersion selects an explicit target for Automatic or an exact rollback for Downward.
 	ToVersion *int64
 }
 
@@ -59,8 +58,15 @@ func ExportPlans(ctx context.Context, opts ExportOptions, runners ...*Runner) ([
 			(opts.ToVersion != nil && (opts.Steps != 0 || *opts.ToVersion < 0)) {
 			return nil, errors.New("down requires positive steps or a non-negative target version")
 		}
+	case Automatic:
+		if opts.Steps != 0 || (opts.ToVersion != nil && *opts.ToVersion < 0) {
+			return nil, errors.New("automatic migration accepts a non-negative target version and no step limit")
+		}
+		if opts.ToVersion != nil && len(runners) != 1 {
+			return nil, errors.New("an explicit target requires a single group")
+		}
 	default:
-		return nil, errors.New("direction must be up or down")
+		return nil, errors.New("direction must be up, down, or auto")
 	}
 	if opts.FromVersion != nil {
 		if len(runners) != 1 {
@@ -106,24 +112,17 @@ func ExportPlans(ctx context.Context, opts ExportOptions, runners ...*Runner) ([
 }
 
 func exportFromSource(g *source.Group, opts ExportOptions) (SQLPlan, error) {
-	prefix := func(version int64) (int, error) {
-		if version == 0 {
-			return 0, nil
-		}
-		idx := slices.IndexFunc(g.Changes, func(c source.Change) bool { return c.Version == version })
-		if idx < 0 {
-			return 0, fmt.Errorf("version %d is missing from local changes", version)
-		}
-		return idx + 1, nil
-	}
 	from := *opts.FromVersion
-	applied, err := prefix(from)
+	applied, err := store.VersionPrefix(g.Changes, from)
 	if err != nil {
 		return SQLPlan{}, err
 	}
+	if opts.Direction == Automatic {
+		return exportTargetFromSource(g, applied, from, opts.ToVersion)
+	}
 	steps := opts.Steps
 	if opts.ToVersion != nil {
-		target, err := prefix(*opts.ToVersion)
+		target, err := store.VersionPrefix(g.Changes, *opts.ToVersion)
 		if err != nil {
 			return SQLPlan{}, err
 		}
@@ -146,16 +145,44 @@ func exportFromSource(g *source.Group, opts ExportOptions) (SQLPlan, error) {
 	return makeSQLPlan(g, opts.Direction, from, to, selected)
 }
 
+func exportTargetFromSource(g *source.Group, applied int, from int64, target *int64) (SQLPlan, error) {
+	to, err := store.TargetVersion(g.Changes, from, target)
+	if err != nil {
+		return SQLPlan{}, err
+	}
+	end, err := store.VersionPrefix(g.Changes, to)
+	if err != nil {
+		return SQLPlan{}, err
+	}
+	if end == applied {
+		return makeSQLPlan(g, NoChange, from, to, nil)
+	}
+	direction, steps := Upward, end-applied
+	if end < applied {
+		direction, steps = Downward, applied-end
+	}
+	selected, err := store.SelectChanges(g.Changes, applied, 0, string(direction), steps)
+	if err != nil {
+		return SQLPlan{}, err
+	}
+	return makeSQLPlan(g, direction, from, to, selected)
+}
+
 func exportFromDatabase(ctx context.Context, db store.DB, tx store.Queryer, g *source.Group, opts ExportOptions) (SQLPlan, error) {
 	state, err := db.State(ctx, tx, g.ID)
 	if err != nil {
 		return SQLPlan{}, err
 	}
-	var from, to int64
-	applied := len(state.Applied)
-	if applied != 0 {
-		from = state.Applied[applied-1].Version
+	from := state.Checkpoint()
+	if opts.Direction == Automatic {
+		selected, err := db.PlanTo(ctx, tx, g, state, opts.ToVersion)
+		if err != nil {
+			return SQLPlan{}, err
+		}
+		return makeSQLPlan(g, Direction(selected.Direction), from, selected.Target, selected.Changes)
 	}
+	var to int64
+	applied := len(state.Applied)
 	var selected []source.Change
 	if opts.ToVersion != nil {
 		to = *opts.ToVersion

@@ -79,12 +79,19 @@ func (db DB) applyMySQL(ctx context.Context, s session, id, direction string, c 
 }
 
 func (db DB) Run(ctx context.Context, g *source.Group, direction string, steps int, wait time.Duration) error {
-	return db.run(ctx, g, direction, wait, func(ctx context.Context, q Queryer, state State) ([]source.Change, error) {
-		return db.Plan(ctx, q, g, state, direction, steps)
+	return db.run(ctx, g, wait, func(ctx context.Context, q Queryer, state State) (Selection, error) {
+		changes, err := db.Plan(ctx, q, g, state, direction, steps)
+		return Selection{Direction: direction, Changes: changes}, err
 	})
 }
 
-func (db DB) run(ctx context.Context, g *source.Group, direction string, wait time.Duration, plan func(context.Context, Queryer, State) ([]source.Change, error)) error {
+func (db DB) Migrate(ctx context.Context, g *source.Group, target *int64, wait time.Duration) error {
+	return db.run(ctx, g, wait, func(ctx context.Context, q Queryer, state State) (Selection, error) {
+		return db.PlanTo(ctx, q, g, state, target)
+	})
+}
+
+func (db DB) run(ctx context.Context, g *source.Group, wait time.Duration, plan func(context.Context, Queryer, State) (Selection, error)) error {
 	return db.withWrite(ctx, g.ID, wait, func(s session) error {
 		execute := func(q Queryer, perVersion bool) error {
 			state, err := db.State(ctx, q, g.ID)
@@ -92,9 +99,10 @@ func (db DB) run(ctx context.Context, g *source.Group, direction string, wait ti
 				return err
 			}
 			selected, err := plan(ctx, q, state)
-			if err != nil || len(selected) == 0 {
+			if err != nil || len(selected.Changes) == 0 {
 				return err
 			}
+			direction := selected.Direction
 			if direction == "up" {
 				claim := func(scope Queryer) error { return db.claim(ctx, scope, g, 0) }
 				if perVersion {
@@ -106,7 +114,7 @@ func (db DB) run(ctx context.Context, g *source.Group, direction string, wait ti
 					return err
 				}
 			}
-			for _, c := range selected {
+			for _, c := range selected.Changes {
 				switch {
 				case db.driver.Mode() == database.JournaledDDL:
 					err = db.applyMySQL(ctx, s, g.ID, direction, c)

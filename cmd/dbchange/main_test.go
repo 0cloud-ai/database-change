@@ -31,6 +31,10 @@ func TestParseMigrationOptions(t *testing.T) {
 		{"from without export", []string{"--dir", "billing", "up", "--from", "0"}, true},
 		{"invalid checkpoint", []string{"--dir", "billing", "up", "--emit-json", "--from", "-1"}, true},
 		{"empty checkpoint", []string{"--dir", "billing", "up", "--emit-json", "--from="}, true},
+		{"automatic target", []string{"--dir", "billing", "migrate"}, false},
+		{"explicit zero", []string{"--dir", "billing", "migrate", "--to", "0"}, false},
+		{"direction flag unnecessary", []string{"--dir", "billing", "migrate", "down"}, true},
+		{"migrate requires a target instead of a step count", []string{"--dir", "billing", "migrate", "--steps", "1"}, true},
 		{"adopt baseline", []string{"--dir", "billing", "adopt", "--version", "1"}, false},
 		{"empty baseline", []string{"--dir", "billing", "adopt"}, true},
 	} {
@@ -38,6 +42,44 @@ func TestParseMigrationOptions(t *testing.T) {
 			_, _, err := parse(test.args)
 			if (err != nil) != test.invalid {
 				t.Fatalf("unexpected option result: %v", err)
+			}
+		})
+	}
+}
+
+func TestMigrateExportsDirectionFromTarget(t *testing.T) {
+	t.Setenv("DATABASE_URL", "unused-invalid-url")
+	dir := filepath.Join("..", "..", "examples", "sqlite", "migrations", "billing")
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		direction dbchange.Direction
+		to        int64
+		versions  []int64
+	}{
+		{"latest", []string{"--from", "0"}, dbchange.Upward, 2, []int64{1, 2}},
+		{"upgrade to earlier target", []string{"--from", "0", "--to", "1"}, dbchange.Upward, 1, []int64{1}},
+		{"rollback to zero", []string{"--from", "2", "--to", "0"}, dbchange.Downward, 0, []int64{2, 1}},
+		{"already at latest", []string{"--from", "2"}, dbchange.NoChange, 2, []int64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			args := append([]string{"--dir", dir, "migrate", "--emit-json"}, tc.args...)
+			if err := run(context.Background(), args, &out); err != nil {
+				t.Fatal(err)
+			}
+			var plan dbchange.SQLPlan
+			if err := json.Unmarshal(out.Bytes(), &plan); err != nil {
+				t.Fatal(err)
+			}
+			if plan.Direction != tc.direction || plan.ToVersion != tc.to ||
+				plan.Migrations == nil || len(plan.Migrations) != len(tc.versions) {
+				t.Fatalf("unexpected migration plan: %+v", plan)
+			}
+			for i, m := range plan.Migrations {
+				if m.Version != tc.versions[i] {
+					t.Fatalf("unexpected version at position %d: %+v", i, m)
+				}
 			}
 		})
 	}

@@ -95,8 +95,10 @@ func (r *Runner) Schema(ctx context.Context) (Schema, error) {
 type Direction string
 
 const (
-	Upward   Direction = "up"
-	Downward Direction = "down"
+	Upward    Direction = "up"
+	Downward  Direction = "down"
+	Automatic Direction = "auto"
+	NoChange  Direction = "none"
 )
 
 type Version struct {

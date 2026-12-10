@@ -93,3 +93,32 @@ func TestExportPlansLeavesDatabaseUntouched(t *testing.T) {
 		t.Fatalf("export changed application data: %s", status)
 	}
 }
+
+func TestMigrateGroupsToIndependentTargets(t *testing.T) {
+	ctx := scenariotest.Context(t)
+	db := scenariotest.DB(t, dbchange.SQLite, filepath.Join(t.TempDir(), "shared.sqlite"))
+	accounts := scenariotest.Runner(t, ".", "accounts", db)
+	billing := scenariotest.Runner(t, ".", "billing", db)
+	previous := scenariotest.Runner(t, "previous-release", "billing", db)
+
+	target := int64(2)
+	scenariotest.OK(t, dbchange.MigrateAll(ctx, &target, billing))
+	scenariotest.Checkpoint(t, ctx, billing, 2)
+
+	opts := dbchange.ExportOptions{Direction: dbchange.Automatic}
+	plans, err := dbchange.ExportPlans(ctx, opts, accounts, previous)
+	scenariotest.OK(t, err)
+	if len(plans) != 2 || plans[0].Direction != dbchange.Upward || plans[1].Direction != dbchange.Downward ||
+		len(plans[1].Migrations) != 1 || plans[1].Migrations[0].File != "archive/2.down.sql" {
+		t.Fatalf("expected independent directions: %+v", plans)
+	}
+	scenariotest.OK(t, dbchange.MigrateAll(ctx, nil, accounts, previous))
+	scenariotest.Checkpoint(t, ctx, accounts, 1)
+	scenariotest.Checkpoint(t, ctx, previous, 1)
+	scenariotest.OK(t, dbchange.MigrateAll(ctx, nil, accounts, previous))
+	scenariotest.Checkpoint(t, ctx, previous, 1)
+
+	missing := int64(9)
+	scenariotest.ErrorContains(t, dbchange.MigrateAll(ctx, &missing, billing), "version 9 is missing from local changes")
+	scenariotest.Checkpoint(t, ctx, billing, 1)
+}

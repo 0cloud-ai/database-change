@@ -77,6 +77,8 @@ dbchange --dir ./migrations validate
 | `plan down --steps N [--json]` | 只读 | 支持 | 按步数预览回滚 |
 | `init --table NAME [--table NAME ...] [--dialect D]` | 只读 | 单组 | 导出表定义和基线脚本 |
 | `adopt --version N` | 写入元数据 | 单组 | 登记已核对的基线 |
+| `migrate [--to N]` | 读写 | 未指定 `--to` 时支持 | 自动升级或回滚到目标版本 |
+| `migrate [--to N] --emit-json [--from N]` | 只读，指定 `--from` 后离线 | 在线且未指定 `--to` 时支持 | 导出迁移到目标版本所需的 SQL |
 | `up [--steps N]` | 读写 | 支持 | 执行待应用迁移 |
 | `down --steps N` 或 `down --to N` | 读写 | 单组 | 撤销最近版本，或用归档脚本回到目标版本 |
 | `up [--steps N] --emit-json [--from N]` | 只读，指定 `--from` 后离线 | 在线时支持 | 按执行顺序导出升级 SQL |
@@ -105,6 +107,23 @@ DATABASE_URL="$BILLING_DATABASE_URL" dbchange --dir ./migrations/billing up
 ~~~
 
 共库批量 `up` 会先预检所选迁移组，再按组 ID 顺序执行。中途失败时，已提交的进度会保留，运行 `status` 可查看重试位置。
+
+### 迁移到目标版本
+
+在 `main` 分支的源码目录执行 `go install ./cmd/dbchange`，安装带有 `migrate` 的版本。部署新镜像和回退旧镜像时，使用各自打包的迁移文件，执行同一条命令。
+
+~~~sh
+dbchange --dir ./migrations/billing migrate
+~~~
+
+默认目标是本地最新迁移版本。指定单组时，也可以通过 `--to N` 选择本地的某个版本。目标高于 checkpoint 就升级，低于就回滚，相同则无需执行迁移 SQL。旧镜像缺少较新的回滚脚本时，在线模式从数据库的迁移归档取回。历史校验和纳管基线限制仍然适用。已应用过迁移的组如果本地变更目录为空，回退到零必须显式指定 `--to 0`。
+
+~~~sh
+dbchange --dir ./migrations/billing migrate --to 2 --emit-json
+dbchange --dir ./migrations/billing migrate --from 1 --emit-json > plan.json
+~~~
+
+`--emit-json` 只导出计划，`direction` 为 `up`、`down` 或 `none`。指定 `--from` 时可离线导出，本地文件需要覆盖到这个 checkpoint。在线指定根目录时，每个组以各自的最新版本为目标。导出返回计划数组，直接执行则先预检所有组，再依次执行。
 
 ### Docker CI
 

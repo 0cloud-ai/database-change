@@ -18,8 +18,9 @@ func (db DB) DownTo(ctx context.Context, g *source.Group, version int64, wait ti
 	if version < 0 {
 		return errors.New("target version must be non-negative")
 	}
-	return db.run(ctx, g, "down", wait, func(ctx context.Context, q Queryer, state State) ([]source.Change, error) {
-		return db.PlanDownTo(ctx, q, g, state, version)
+	return db.run(ctx, g, wait, func(ctx context.Context, q Queryer, state State) (Selection, error) {
+		changes, err := db.PlanDownTo(ctx, q, g, state, version)
+		return Selection{Direction: "down", Changes: changes}, err
 	})
 }
 

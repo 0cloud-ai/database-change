@@ -7,7 +7,7 @@
 通过 Go 安装需要 Go 1.23 或更高版本。
 
 ~~~sh
-go install github.com/0cloud-ai/database-change/cmd/dbchange@v0.0.1
+go install github.com/0cloud-ai/database-change/cmd/dbchange@main
 dbchange version
 ~~~
 
@@ -67,23 +67,21 @@ dbchange --dir ./migrations/billing validate
 dbchange --dir ./migrations validate
 ~~~
 
-| `dbchange --dir PATH` 后的命令 | 数据库访问 | 迁移根目录 | 行为 |
+| 命令 | 数据库权限 | 支持根目录 | 行为 |
 | --- | --- | --- | --- |
-| `create [--version N] NAME` | 离线 | 单组 | 在 `changes/` 生成一对模板 |
-| `validate` | 离线 | 支持 | 叠加变更，对照最终 DDL 并逐版检查回滚 |
-| `schema [--json]` | 离线 | 支持 | 展示 `ddl/` 中的目标结构 |
-| `status [--json]` | 只读 | 支持 | 查看 checkpoint、待执行版本和历史冲突 |
-| `plan up [--steps N] [--json]` | 只读 | 支持 | 预览升级 |
-| `plan down --steps N [--json]` | 只读 | 支持 | 按步数预览回滚 |
-| `init --table NAME [--table NAME ...] [--dialect D]` | 只读 | 单组 | 导出表定义和基线脚本 |
-| `adopt --version N` | 写入元数据 | 单组 | 登记已核对的基线 |
-| `migrate [--to N]` | 读写 | 未指定 `--to` 时支持 | 自动升级或回滚到目标版本 |
-| `migrate [--to N] --emit-json [--from N]` | 只读，指定 `--from` 后离线 | 在线且未指定 `--to` 时支持 | 导出迁移到目标版本所需的 SQL |
-| `up [--steps N]` | 读写 | 支持 | 执行待应用迁移 |
-| `down --steps N` 或 `down --to N` | 读写 | 单组 | 撤销最近版本，或用归档脚本回到目标版本 |
-| `up [--steps N] --emit-json [--from N]` | 只读，指定 `--from` 后离线 | 在线时支持 | 按执行顺序导出升级 SQL |
-| `down (--steps N \| --to N) --emit-json [--from N]` | 只读，指定 `--from` 后离线 | 单组 | 按执行顺序导出回滚 SQL |
-| `repair` | 写入元数据 | 单组 | 核对并恢复中断的 MySQL DDL 记录 |
+| `exec migrate [--to N]` | 读写 | 未指定 `--to` 时支持 | 到达目标版本，默认目标是本地最新版本 |
+| `exec up [--steps N]` | 读写 | 是 | 应用待执行版本 |
+| `exec down (--steps N \| --to N)` | 读写 | 否 | 回滚指定步数或到达目标版本 |
+| `exec repair` | 读写 | 否 | 修复中断的 MySQL DDL 记录 |
+| `exec adopt --version N` | 读写 | 否 | 登记经过校验的基线 |
+| `plan migrate/up/down/repair/adopt` | 只读 | 与对应的 `exec` 相同 | 同样的参数，预览完整操作 |
+| `status [--table NAME]` | 只读 | 是 | 查看组进度，或按表查询其所属组 |
+| `init --table NAME [--table NAME ...] [--dialect D]` | 只读 | 否 | 读取表结构并生成本地基线文件 |
+| `create [--version N] NAME` | 离线 | 否 | 生成配对 SQL 模板 |
+| `validate` | 离线 | 是 | 校验升级、目标 DDL 和回滚 |
+| `schema` | 离线 | 是 | 显示 `ddl/` 定义的目标结构 |
+
+所有命令支持 `--json`。它只控制输出格式。
 
 `dbchange version` 和 `dbchange help` 可以不传路径。退出码 `0` 表示成功，`2` 表示参数错误，`1` 表示校验或执行失败。对根目录使用支持 `--steps N` 的命令时，步数按组计算。
 
@@ -102,28 +100,28 @@ MySQL 使用 InnoDB，需要开启外键检查和严格 SQL 模式。DDL 和 DML
 在线命令对根目录批量执行时只连接一个数据库。各组分别部署到不同数据库时，分别传入连接地址。
 
 ~~~sh
-DATABASE_URL="$ACCOUNTS_DATABASE_URL" dbchange --dir ./migrations/accounts up
-DATABASE_URL="$BILLING_DATABASE_URL" dbchange --dir ./migrations/billing up
+DATABASE_URL="$ACCOUNTS_DATABASE_URL" dbchange --dir ./migrations/accounts exec up
+DATABASE_URL="$BILLING_DATABASE_URL" dbchange --dir ./migrations/billing exec up
 ~~~
 
-共库批量 `up` 会先预检所选迁移组，再按组 ID 顺序执行。中途失败时，已提交的进度会保留，运行 `status` 可查看重试位置。
+共库批量 `exec up` 会先预检所选迁移组，再按组 ID 顺序执行。中途失败时，已提交的进度会保留，运行 `status` 可查看重试位置。
 
 ### 迁移到目标版本
 
-在 `main` 分支的源码目录执行 `go install ./cmd/dbchange`，安装带有 `migrate` 的版本。部署新镜像和回退旧镜像时，使用各自打包的迁移文件，执行同一条命令。
+在 `main` 分支的源码目录执行 `go install ./cmd/dbchange`，安装带有 `exec migrate` 的版本。部署新镜像和回退旧镜像时，使用各自打包的迁移文件，执行同一条命令。
 
 ~~~sh
-dbchange --dir ./migrations/billing migrate
+dbchange --dir ./migrations/billing exec migrate
 ~~~
 
 默认目标是本地最新迁移版本。指定单组时，也可以通过 `--to N` 选择本地的某个版本。目标高于 checkpoint 就升级，低于就回滚，相同则无需执行迁移 SQL。旧镜像缺少较新的回滚脚本时，在线模式从数据库的迁移归档取回。历史校验和纳管基线限制仍然适用。已应用过迁移的组如果本地变更目录为空，回退到零必须显式指定 `--to 0`。
 
 ~~~sh
-dbchange --dir ./migrations/billing migrate --to 2 --emit-json
-dbchange --dir ./migrations/billing migrate --from 1 --emit-json > plan.json
+dbchange plan migrate --dir ./migrations/billing --to 2 --json
+dbchange status --dir ./migrations --table public.invoices --json
 ~~~
 
-`--emit-json` 只导出计划，`direction` 为 `up`、`down` 或 `none`。指定 `--from` 时可离线导出，本地文件需要覆盖到这个 checkpoint。在线指定根目录时，每个组以各自的最新版本为目标。导出返回计划数组，直接执行则先预检所有组，再依次执行。
+在线指定迁移根目录时，每个组以各自的最新版本为目标。执行时先预检所有组，再逐组获取锁并重新规划。
 
 ### Docker CI
 
@@ -134,51 +132,26 @@ COPY migrations/ /app/migrations/
 RUN dbchange --dir /app/migrations validate
 ~~~
 
-校验只读取镜像中的文件。部署时另行运行 `up`，并传入目标 `DATABASE_URL`。
+校验只读取镜像中的文件。部署时另行运行 `exec up`，并传入目标 `DATABASE_URL`。
 
 ### 为 CD 引擎导出 JSON
 
-如果部署系统负责执行 SQL 和维护迁移记录，可以用 `--emit-json` 生成本次的执行计划。对单个组传入 `--from`，使用 CD 引擎记录的当前 checkpoint。该模式校验本地迁移文件，忽略 `DATABASE_URL`。从未应用过迁移的组使用 `--from 0`。
+`plan` 通过 `DATABASE_URL` 在只读事务里生成计划。选择 SQLite 时，数据库文件必须已经存在，可以是空文件。
 
 ~~~sh
-dbchange --dir ./examples/sqlite/migrations/billing up --from 1 --emit-json > plan.json
-dbchange --dir ./examples/sqlite/migrations/billing down --from 2 --to 1 --emit-json > rollback.json
+dbchange plan migrate --dir ./migrations/billing --json > plan.json
+dbchange plan down --dir ./migrations/billing --to 1 --json > rollback.json
 ~~~
 
-第一条命令会输出以下升级计划。
+计划包含 `format_version`、数据库方言、初始化批次 `bootstrap`，以及每个组的起止版本、当前历史 `history_before` 和按顺序执行的 `batches`。批次通过 `transactional` 标明是否开启事务。SQLite 的组内变更放在同一事务，PostgreSQL 按版本提交，MySQL DDL 在 journal 记录和写入历史的事务之间执行。
 
-~~~json
-{
-  "format_version": 1,
-  "group": "billing",
-  "dialect": "sqlite",
-  "direction": "up",
-  "from_version": 1,
-  "to_version": 2,
-  "migrations": [
-    {
-      "version": 2,
-      "name": "add_status",
-      "file": "billing/changes/0002_add_status.up.sql",
-      "sha256": "c4d485f9d38457c69a5b9ee3539e42430a9dad4c4d046b092acf126723c362e5",
-      "sql": "ALTER TABLE invoices ADD COLUMN status text NOT NULL DEFAULT 'pending';\n",
-      "statements": [
-        {"sql": "ALTER TABLE invoices ADD COLUMN status text NOT NULL DEFAULT 'pending'"}
-      ]
-    }
-  ]
-}
-~~~
+`operations` 包含业务 SQL、元数据写入和表归属检查。升级写入 `migration_history` 时会保存两个方向的脚本和校验和，回滚则删除被撤销版本的记录。按 `args` 绑定参数，`{"runtime":"utc_rfc3339"}` 在执行时取 UTC RFC 3339 时间。执行器应检查 `check_owner` 返回的表归属、`expected_affected_rows`、DML 的 `seed_guard` 和 SQLite 删表的 `drop_guard`。
 
-每个迁移的 `sql` 保留 UTF-8 原始脚本，`sha256` 对应脚本原始字节。CD 引擎可以按自身接口使用完整脚本，或逐条执行 `statements`。受支持的可逆 DML 会通过 `expected_affected_rows` 标注预期影响一行。升级按版本升序，回滚按版本降序。没有待执行项时，起止版本相同，`migrations` 为 `[]`。计划生成失败时，命令返回非零退出码，标准输出无 JSON。
-
-省略 `--from` 时，命令通过 `DATABASE_URL` 从 dbchange 历史读取组 checkpoint。在线用根目录执行 `up --emit-json` 会返回多个组计划组成的数组。在线执行 `down --to` 时，可以从 dbchange 历史归档读取更新版本的回滚脚本。离线回滚需要本地迁移文件覆盖到 `--from` 指定的版本。CD 引擎自己维护迁移历史时，需要保留这份迁移文件用于回滚。
-
-导出过程不执行迁移 SQL，也不写入 dbchange 历史。CD 引擎应在执行前确认 `from_version` 仍是当前 checkpoint，负责并发控制、数据库运行时检查、事务和失败恢复，并在执行成功后推进自己的 checkpoint。
+计划对应读取时的数据库状态。外部执行器需要按方言取得锁，重新核对计划中的历史和 checkpoint，并保持批次的事务与失败恢复语义。生成计划失败时返回非零退出码，标准输出无计划。
 
 ## 纳管现有数据库
 
-首次从现有库开始时，用 `init` 和重复的 `--table` 参数指定要纳管的表。工具只读取这些表的结构，生成完整表定义和成对的 `0001_baseline` 脚本。先审查文件并执行离线校验，再登记基线。`init` 和 `adopt` 使用指向现有数据库的 `DATABASE_URL`。
+首次从现有库开始时，用 `init` 和重复的 `--table` 参数指定要纳管的表。工具只读取这些表的结构，生成完整表定义和成对的 `0001_baseline` 脚本。先审查文件并执行离线校验，再登记基线。`init` 和 `exec adopt` 使用指向现有数据库的 `DATABASE_URL`。
 
 ~~~sh
 dbchange --dir ./migrations/billing init --dialect postgres \
@@ -186,11 +159,11 @@ dbchange --dir ./migrations/billing init --dialect postgres \
   --table public.invoice_items
 
 dbchange --dir ./migrations/billing validate
-dbchange --dir ./migrations/billing adopt --version 1
+dbchange --dir ./migrations/billing exec adopt --version 1
 dbchange --dir ./migrations/billing status
 ~~~
 
-`adopt` 会对照实际结构和表归属，再记录版本 1。它只写迁移元数据，保留已有记录。基线是纳管后的回滚下限。空数据库使用 `up` 实际执行基线脚本。
+`exec adopt` 会对照实际结构和表归属，再记录版本 1。它只写迁移元数据，保留已有记录。基线是纳管后的回滚下限。空数据库使用 `exec up` 实际执行基线脚本。
 
 ## 回滚
 
@@ -198,13 +171,13 @@ dbchange --dir ./migrations/billing status
 
 ~~~sh
 dbchange --dir ./migrations/billing plan down --steps 1
-dbchange --dir ./migrations/billing down --steps 1
+dbchange --dir ./migrations/billing exec down --steps 1
 ~~~
 
-回退旧镜像时，用旧镜像里的迁移文件和 `down --to` 指定目标 checkpoint。例如，数据库已经升到版本 3，旧镜像要求版本 2。
+回退旧镜像时，用旧镜像里的迁移文件和 `exec down --to` 指定目标 checkpoint。例如，数据库已经升到版本 3，旧镜像要求版本 2。
 
 ~~~sh
-dbchange --dir ./migrations/billing down --to 2
+dbchange --dir ./migrations/billing exec down --to 2
 ~~~
 
 工具核对本地可见的已应用历史，校验归档 SQL，再按版本降序回滚。`--to 0` 只适用于没有纳管基线的迁移组。回滚按脚本恢复结构和数据，要恢复的业务数据也需要脚本能够重建。
@@ -215,11 +188,11 @@ dbchange --dir ./migrations/billing down --to 2
 
 ~~~sh
 dbchange --dir ./migrations/billing status
-dbchange --dir ./migrations/billing repair
+dbchange --dir ./migrations/billing exec repair
 dbchange --dir ./migrations/billing plan up
 ~~~
 
-实际结构与变更前或变更后的状态明确匹配时，`repair` 会更新元数据。如果报告处在中间状态，先将实际结构恢复到其中一个确定状态，再运行修复。继续部署前可重新查看迁移计划。
+实际结构与变更前或变更后的状态明确匹配时，`exec repair` 会更新元数据。如果报告处在中间状态，先将实际结构恢复到其中一个确定状态，再运行修复。继续部署前可重新查看迁移计划。
 
 ## Go 接入
 

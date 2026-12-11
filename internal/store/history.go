@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/0cloud-ai/database-change/internal/database"
+	"github.com/0cloud-ai/database-change/internal/model"
 	"github.com/0cloud-ai/database-change/internal/source"
 )
 
@@ -120,37 +120,18 @@ func (db DB) checkOwners(ctx context.Context, q Queryer, g *source.Group, requir
 	return nil
 }
 
-func (db DB) claim(ctx context.Context, q Queryer, g *source.Group, baseline int64) error {
-	groups, owners, _, _ := db.names()
-	conflict := db.driver.Metadata().ClaimConflict
-	if _, err := db.exec(ctx, q, "INSERT INTO "+groups+"(group_id,baseline) VALUES(?,?)"+conflict, g.ID, baseline); err != nil {
-		return err
+func (db DB) TableOwner(ctx context.Context, q Queryer, name model.Name) (string, error) {
+	present, err := db.driver.Exists(ctx, q, db.driver.Metadata().Name("table_owners"))
+	if err != nil {
+		return "", err
 	}
-	for _, n := range g.Owned {
-		if _, err := db.exec(ctx, q, "INSERT INTO "+owners+"(schema_name,table_name,group_id) VALUES(?,?,?)"+conflict, n.Schema, n.Table, g.ID); err != nil {
-			return err
+	if present {
+		_, owners, _, _ := db.names()
+		var group string
+		err = db.row(ctx, q, "SELECT group_id FROM "+owners+" WHERE schema_name=? AND table_name=?", name.Schema, name.Table).Scan(&group)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return group, err
 		}
 	}
-	return db.checkOwners(ctx, q, g, true)
-}
-
-func (db DB) record(ctx context.Context, q Queryer, id, direction string, c source.Change) error {
-	_, _, h, _ := db.names()
-	if direction == "up" {
-		_, err := db.exec(ctx, q, "INSERT INTO "+h+"(group_id,version,name,up_sha,down_sha,applied_at,up_sql,down_sql) VALUES(?,?,?,?,?,?,?,?)",
-			id, c.Version, c.Name, c.Up.SHA, c.Down.SHA, time.Now().UTC().Format(time.RFC3339Nano), c.Up.Text, c.Down.Text)
-		return err
-	}
-	res, err := db.exec(ctx, q, "DELETE FROM "+h+" WHERE group_id=? AND version=?", id, c.Version)
-	if err != nil {
-		return err
-	}
-	count, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count != 1 {
-		return errors.New("the applied version disappeared during rollback")
-	}
-	return nil
+	return "", fmt.Errorf("table %s has no registered migration group", name)
 }

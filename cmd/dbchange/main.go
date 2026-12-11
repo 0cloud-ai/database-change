@@ -13,11 +13,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
-	"strings"
 	"syscall"
 
 	dbchange "github.com/0cloud-ai/database-change"
 	"github.com/0cloud-ai/database-change/internal/source"
+	"github.com/0cloud-ai/database-change/internal/store"
 )
 
 func writeJSON(w io.Writer, v any) error {
@@ -36,10 +36,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return usageError(err.Error())
 	}
 	if o.command == "help" {
+		if o.json {
+			return writeJSON(out, map[string]string{"usage": usageText})
+		}
 		usage(out)
 		return nil
 	}
 	if o.command == "version" {
+		if o.json {
+			return writeJSON(out, map[string]string{"version": buildVersion()})
+		}
 		fmt.Fprintln(out, buildVersion())
 		return nil
 	}
@@ -71,21 +77,22 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return usageError(discoverErr.Error())
 	}
 	if batch {
-		if o.from != nil {
-			return usageError("--from requires a single group directory")
-		}
-		if o.command == "migrate" && o.targetFlag {
-			return usageError("--to requires a single group directory")
-		}
 		switch o.command {
-		case "create", "init", "adopt", "down", "repair":
+		case "create", "init":
 			return usageError(o.command + " requires a single group directory")
+		case "exec", "plan":
+			if err := o.operation.Validate(2); err != nil {
+				return usageError(err.Error())
+			}
 		}
 	}
 	if o.command == "create" {
 		v, err := create(ctx, absolute, o.name, o.version)
 		if err != nil {
 			return err
+		}
+		if o.json {
+			return writeJSON(out, map[string]any{"group": base, "version": v, "name": o.name})
 		}
 		fmt.Fprintf(out, "%s: created migration %d\n", base, v)
 		return nil
@@ -97,7 +104,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if o.command == "init" && o.dialect != "" {
 		dialect = o.dialect
 	}
-	online := o.command != "validate" && o.command != "schema" && o.from == nil
+	online := o.command != "validate" && o.command != "schema"
 	if online {
 		for _, d := range dirs {
 			current, err := source.Dialect(fsys, d)
@@ -110,7 +117,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 	}
 	if o.command == "init" {
-		db, err := dbchange.Open(dialect, os.Getenv("DATABASE_URL"))
+		db, err := dbchange.OpenReadOnly(dialect, os.Getenv("DATABASE_URL"))
 		if err != nil {
 			return err
 		}
@@ -118,13 +125,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if err := initGroup(ctx, db, dialect, absolute, o.tables); err != nil {
 			return err
 		}
+		if o.json {
+			return writeJSON(out, map[string]any{"group": base, "dialect": dialect, "version": 1, "tables": o.tables})
+		}
 		fmt.Fprintf(out, "%s: generated baseline 0001 and table DDL\n", base)
 		return nil
 	}
 
 	var pool *sql.DB
 	if online {
-		pool, err = dbchange.Open(dialect, os.Getenv("DATABASE_URL"))
+		open := dbchange.OpenReadOnly
+		if o.command == "exec" {
+			open = dbchange.Open
+		}
+		pool, err = open(dialect, os.Getenv("DATABASE_URL"))
 		if err != nil {
 			return err
 		}
@@ -138,26 +152,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		runners = append(runners, r)
 	}
-	var target *int64
-	if o.targetFlag {
-		target = &o.target
-	}
-	if o.emitJSON {
-		opts := dbchange.ExportOptions{Direction: o.direction, Steps: o.steps, FromVersion: o.from, ToVersion: target}
-		plans, err := dbchange.ExportPlans(ctx, opts, runners...)
-		if err != nil {
-			return err
-		}
-		if batch {
-			return writeJSON(out, plans)
-		}
-		return writeJSON(out, plans[0])
-	}
-	first := runners[0]
 	switch o.command {
 	case "validate":
 		if err := dbchange.ValidateAll(ctx, runners...); err != nil {
 			return err
+		}
+		if o.json {
+			return writeJSON(out, map[string]any{"valid": true, "groups": dirs})
 		}
 		for _, d := range dirs {
 			fmt.Fprintf(out, "%s: valid\n", filepath.Base(d))
@@ -188,6 +189,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			}
 		}
 	case "status":
+		if o.table != "" {
+			state, err := dbchange.TableStatus(ctx, o.table, runners...)
+			if err != nil {
+				return err
+			}
+			if o.json {
+				return writeJSON(out, state)
+			}
+			fmt.Fprintf(out, "%s belongs to %s, checkpoint %d (%d pending)\n", state.Table, state.Group, state.Checkpoint, len(state.Pending))
+			if state.Mismatch != "" {
+				fmt.Fprintln(out, state.Mismatch)
+			}
+			return nil
+		}
 		states, err := dbchange.Statuses(ctx, runners...)
 		if err != nil {
 			return err
@@ -205,55 +220,49 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			}
 		}
 	case "plan":
-		plans, err := dbchange.Plans(ctx, o.direction, o.steps, runners...)
-		if o.json {
-			if batch {
-				return errors.Join(err, writeJSON(out, plans))
-			}
-			if len(plans) == 1 {
-				return errors.Join(err, writeJSON(out, plans[0]))
-			}
-		}
-		for _, p := range plans {
-			fmt.Fprintf(out, "%s %s:\n", p.Group, p.Direction)
-			for _, v := range p.Versions {
-				fmt.Fprintf(out, "  %d %s\n", v.Version, v.Name)
-			}
-		}
-		return err
-	case "migrate":
-		if err := dbchange.MigrateAll(ctx, target, runners...); err != nil {
+		p, err := dbchange.PlanCommand(ctx, o.operation, runners...)
+		if err != nil {
 			return err
 		}
-		for _, d := range dirs {
-			fmt.Fprintf(out, "%s: at target version\n", filepath.Base(d))
+		if o.json {
+			return writeJSON(out, p)
 		}
-	case "up":
-		if batch {
-			if _, err := dbchange.Plans(ctx, dbchange.Upward, o.steps, runners...); err != nil {
-				return err
-			}
+		if len(p.Bootstrap) != 0 {
+			fmt.Fprintln(out, "Initialize migration metadata")
+			printBatches(out, p.Bootstrap)
 		}
-		for i, r := range runners {
-			if err := r.Up(ctx, o.steps); err != nil {
-				if i+1 < len(dirs) {
-					fmt.Fprintln(out, "Unstarted:", strings.Join(dirs[i+1:], ", "))
-				}
-				return err
-			}
-			fmt.Fprintf(out, "%s: upgrade complete\n", filepath.Base(dirs[i]))
+		for _, g := range p.Groups {
+			fmt.Fprintf(out, "%s %s %d -> %d\n", g.Group, g.Direction, g.FromVersion, g.ToVersion)
+			printBatches(out, g.Batches)
 		}
-	case "down":
-		if o.targetFlag {
-			return first.DownTo(ctx, o.target)
+	case "exec":
+		results, err := dbchange.ExecuteCommand(ctx, o.operation, runners...)
+		if o.json {
+			result := map[string]any{"action": o.operation.Action, "ok": err == nil, "groups": results}
+			return errors.Join(err, writeJSON(out, result))
 		}
-		return first.Down(ctx, o.steps)
-	case "adopt":
-		return first.Adopt(ctx, o.version)
-	case "repair":
-		return first.Repair(ctx)
+		for _, g := range results {
+			fmt.Fprintf(out, "%s %s %d -> %d\n", g.Group, g.Direction, g.FromVersion, g.ToVersion)
+		}
+		return err
 	}
 	return nil
+}
+
+func printBatches(w io.Writer, batches []store.Batch) {
+	for _, batch := range batches {
+		if batch.Transactional {
+			fmt.Fprintln(w, "  Transaction")
+		} else {
+			fmt.Fprintln(w, "  Outside a transaction")
+		}
+		for _, op := range batch.Operations {
+			fmt.Fprintf(w, "    %s %s\n", op.Kind, op.SQL)
+			if len(op.Args) != 0 {
+				fmt.Fprintf(w, "      arguments %v\n", op.Args)
+			}
+		}
+	}
 }
 
 var version string

@@ -38,7 +38,7 @@ The supported reversible DML inserts one row of explicit literal values. Its inv
 
 ## Online planning and execution
 
-`status` and `plan` read metadata in a read-only transaction. An upgrade loads and validates the source, checks the applied history and ownership, then acquires the appropriate execution lock and checks the state again. A CLI batch preflights all selected groups against one database before it starts executing them in group ID order.
+`status` and `plan` read metadata in a read-only transaction. `plan` builds the same operations as `exec`, including metadata initialization, history writes, and MySQL journaling. `exec` builds the operations again under its execution lock. A CLI batch preflights all selected groups against one database before it starts executing them in group ID order.
 
 Each target database stores its own metadata. PostgreSQL uses the `dbchange` schema. MySQL and SQLite prefix the tables with `_dbchange_`.
 
@@ -59,13 +59,13 @@ Normal upgrade and step-based rollback check the version, name, and both script 
 | SQLite | Uses `BEGIN IMMEDIATE` to serialize writers and atomically commits the selected group's changes and history |
 | MySQL | Uses a named group lock. Data migrations use an InnoDB transaction. DDL uses a durable journal because the database implicitly commits DDL statements |
 
-MySQL writes the journal before executing DDL and clears it in the transaction that records success. An interruption blocks further migrations for that group. `repair` compares the live schema with the expected before and after states and reconciles history only when it can identify one of them. [Interrupted MySQL DDL](guide.md#interrupted-mysql-ddl)
+MySQL writes the journal before executing DDL and clears it in the transaction that records success. An interruption blocks further migrations for that group. `exec repair` compares the live schema with the expected before and after states and reconciles history only when it can identify one of them. [Interrupted MySQL DDL](guide.md#interrupted-mysql-ddl)
 
 ## Adopting and rolling back
 
-`init` reads selected live tables and exports complete definitions plus a paired baseline migration. `adopt` checks the live schema against the first migration and records the baseline in metadata. A database adopted this way can roll back to that baseline. A new database can build its tables by executing the same baseline with `up`. [Existing databases](guide.md#existing-databases)
+`init` reads selected live tables and exports complete definitions plus a paired baseline migration. `exec adopt` checks the live schema against the first migration and records the baseline in metadata. A database adopted this way can roll back to that baseline. A new database can build its tables by executing the same baseline with `exec up`. [Existing databases](guide.md#existing-databases)
 
-`down --to N` lets an older release target its own checkpoint. It checks the local applied prefix and verifies the archived SQL for the newer versions. It then runs their inverse scripts in descending order. The archived SQL goes through the same parsing and policy checks as the local source. [Rollback](guide.md#rollback)
+`exec down --to N` lets an older release target its own checkpoint. It checks the local applied prefix and verifies the archived SQL for the newer versions. It then runs their inverse scripts in descending order. The archived SQL goes through the same parsing and policy checks as the local source. [Rollback](guide.md#rollback)
 
 ## Code layout
 

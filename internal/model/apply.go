@@ -7,10 +7,10 @@ import (
 )
 
 type Effect struct {
-	Table  Name
-	Insert bool
-	Values map[string]string
-	Keys   []string
+	Table  Name              `json:"table"`
+	Insert bool              `json:"insert"`
+	Values map[string]string `json:"values"`
+	Keys   []string          `json:"primary_key"`
 }
 
 func (e *Effect) Opposite(other *Effect) bool {

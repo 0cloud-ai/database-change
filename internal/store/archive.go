@@ -15,13 +15,8 @@ import (
 
 // DownTo replays archived rollback scripts when the deploying image has only the target release's sources.
 func (db DB) DownTo(ctx context.Context, g *source.Group, version int64, wait time.Duration) error {
-	if version < 0 {
-		return errors.New("target version must be non-negative")
-	}
-	return db.run(ctx, g, wait, func(ctx context.Context, q Queryer, state State) (Selection, error) {
-		changes, err := db.PlanDownTo(ctx, q, g, state, version)
-		return Selection{Direction: "down", Changes: changes}, err
-	})
+	_, err := db.Execute(ctx, g, Command{Action: "down", Target: &version}, wait)
+	return err
 }
 
 // PlanDownTo selects archived rollback scripts against a verified history prefix.

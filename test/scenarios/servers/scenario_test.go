@@ -1,6 +1,7 @@
 package scenario_test
 
 import (
+	"strings"
 	"testing"
 
 	dbchange "github.com/0cloud-ai/database-change"
@@ -16,6 +17,20 @@ func TestServerMigrationLifecycle(t *testing.T) {
 			scenariotest.OK(t, runner.Validate(ctx))
 			scenariotest.OK(t, runner.Up(ctx, 1))
 			scenariotest.Checkpoint(t, ctx, runner, 1)
+			if dialect == dbchange.MySQL {
+				p, err := dbchange.PlanCommand(ctx, dbchange.Command{Action: "up"}, runner)
+				scenariotest.OK(t, err)
+				batches := p.Groups[0].Batches
+				if len(batches) != 4 || !batches[1].Transactional || batches[2].Transactional || !batches[3].Transactional ||
+					!strings.Contains(batches[1].Operations[0].SQL, "INSERT INTO _dbchange_journal") ||
+					!strings.Contains(batches[3].Operations[0].SQL, "INSERT INTO _dbchange_migration_history") ||
+					!strings.Contains(batches[3].Operations[1].SQL, "DELETE FROM _dbchange_journal") {
+					t.Fatalf("unexpected MySQL DDL plan: %+v", batches)
+				}
+				if state := scenariotest.Checkpoint(t, ctx, runner, 1); state.Journal != nil {
+					t.Fatalf("planning wrote a journal entry: %+v", state.Journal)
+				}
+			}
 			upgrade, err := dbchange.ExportPlans(ctx, dbchange.ExportOptions{Direction: dbchange.Upward}, runner)
 			scenariotest.OK(t, err)
 			if len(upgrade) != 1 || upgrade[0].Dialect != dialect || upgrade[0].FromVersion != 1 ||

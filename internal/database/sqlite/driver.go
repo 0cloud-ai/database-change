@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -24,7 +25,38 @@ func (Driver) Open(dsn string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", normalized)
+	return open(normalized)
+}
+
+func (Driver) OpenReadOnly(dsn string) (*sql.DB, error) {
+	normalized, err := normalizeDSN(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if normalized == ":memory:" {
+		return open(normalized)
+	}
+	var uri *url.URL
+	if strings.HasPrefix(normalized, "file:") {
+		uri, err = url.Parse(normalized)
+	} else {
+		var path string
+		path, err = filepath.Abs(normalized)
+		uri = &url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+	}
+	if err != nil {
+		return nil, errors.New("invalid SQLite database path")
+	}
+	params := uri.Query()
+	if params.Get("mode") != "memory" && uri.Opaque != ":memory:" {
+		params.Set("mode", "ro")
+	}
+	uri.RawQuery = params.Encode()
+	return open(uri.String())
+}
+
+func open(dsn string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, errors.New("open sqlite database: invalid connection configuration")
 	}

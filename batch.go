@@ -59,52 +59,8 @@ func ValidateAll(ctx context.Context, runners ...*Runner) error {
 
 // MigrateAll brings each group to the latest local version or one group to an explicit target.
 func MigrateAll(ctx context.Context, target *int64, runners ...*Runner) error {
-	if target != nil {
-		if len(runners) != 1 {
-			return errors.New("an explicit target requires a single group")
-		}
-		if *target < 0 {
-			return errors.New("target version must be non-negative")
-		}
-	}
-	db, err := shared(runners)
-	if err != nil {
-		return err
-	}
-	groups, err := loadBatch(ctx, runners)
-	if err != nil {
-		return err
-	}
-	if len(groups) > 1 {
-		err = db.Read(ctx, func(tx store.Queryer) error {
-			for _, g := range groups {
-				state, err := db.State(ctx, tx, g.ID)
-				if err != nil {
-					return fmt.Errorf("group %s: %w", g.ID, err)
-				}
-				if _, err := db.PlanTo(ctx, tx, g, state, nil); err != nil {
-					return fmt.Errorf("group %s: %w", g.ID, err)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-	}
-	for i, g := range groups {
-		if err := db.Migrate(ctx, g, target, runners[i].opts.LockTimeout); err != nil {
-			if i+1 == len(groups) {
-				return fmt.Errorf("group %s: %w", g.ID, err)
-			}
-			var remaining []string
-			for _, next := range groups[i+1:] {
-				remaining = append(remaining, next.ID)
-			}
-			return fmt.Errorf("group %s: %w\nunstarted: %s", g.ID, err, strings.Join(remaining, ", "))
-		}
-	}
-	return nil
+	_, err := ExecuteCommand(ctx, Command{Action: "migrate", Target: target}, runners...)
+	return err
 }
 
 func Plans(ctx context.Context, direction Direction, steps int, runners ...*Runner) ([]Plan, error) {
@@ -141,6 +97,22 @@ func Plans(ctx context.Context, direction Direction, steps int, runners ...*Runn
 }
 
 func Statuses(ctx context.Context, runners ...*Runner) ([]Status, error) {
+	return statuses(ctx, "", runners...)
+}
+
+// TableStatus returns the migration checkpoint for the group that owns a table.
+func TableStatus(ctx context.Context, table string, runners ...*Runner) (Status, error) {
+	if table == "" {
+		return Status{}, errors.New("table name is required")
+	}
+	list, err := statuses(ctx, table, runners...)
+	if err != nil {
+		return Status{}, err
+	}
+	return list[0], nil
+}
+
+func statuses(ctx context.Context, table string, runners ...*Runner) ([]Status, error) {
 	db, err := shared(runners)
 	if err != nil {
 		return nil, err
@@ -151,13 +123,31 @@ func Statuses(ctx context.Context, runners ...*Runner) ([]Status, error) {
 	}
 	out := make([]Status, 0, len(groups))
 	err = db.Read(ctx, func(tx store.Queryer) error {
+		var owner string
+		var name Name
+		if table != "" {
+			name, err = db.Dialect.Name(strings.Split(table, ".")...)
+			if err != nil {
+				return err
+			}
+			owner, err = db.TableOwner(ctx, tx, name)
+			if err != nil {
+				return err
+			}
+		}
 		for _, g := range groups {
+			if owner != "" && owner != g.ID {
+				continue
+			}
 			state, err := db.State(ctx, tx, g.ID)
 			if err != nil {
 				return err
 			}
 			s := Status{State: state, Checkpoint: state.Checkpoint(), Pending: []Version{}}
 			selected, err := db.Plan(ctx, tx, g, state, "up", 0)
+			if table != "" {
+				s.Table = name.String()
+			}
 			if err != nil {
 				s.Mismatch = err.Error()
 			}
@@ -165,6 +155,9 @@ func Statuses(ctx context.Context, runners ...*Runner) ([]Status, error) {
 				s.Pending = append(s.Pending, Version{c.Version, c.Name})
 			}
 			out = append(out, s)
+		}
+		if table != "" && len(out) == 0 {
+			return fmt.Errorf("table %s belongs to group %s outside the selected directory", name, owner)
 		}
 		return nil
 	})

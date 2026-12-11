@@ -59,6 +59,12 @@ func New(files fs.FS, db *sql.DB, opts Options) (*Runner, error) {
 // Open connects the selected dialect using a deployment-provided DATABASE_URL.
 func Open(dialect Dialect, dsn string) (*sql.DB, error) { return store.Open(dialect, dsn) }
 
+// OpenReadOnly opens SQLite databases without creating a file. Read-only
+// operations on all engines also use a read-only transaction.
+func OpenReadOnly(dialect Dialect, dsn string) (*sql.DB, error) {
+	return store.OpenReadOnly(dialect, dsn)
+}
+
 func (r *Runner) load(ctx context.Context) (*source.Group, error) {
 	g, err := source.Load(ctx, r.files, r.opts.Dir)
 	if err != nil {
@@ -108,6 +114,7 @@ type Version struct {
 
 type Status struct {
 	store.State
+	Table      string    `json:"table,omitempty"`
 	Checkpoint int64     `json:"checkpoint"`
 	Pending    []Version `json:"pending"`
 	Mismatch   string    `json:"mismatch,omitempty"`

@@ -70,7 +70,7 @@
   <rect x="708" y="431" width="516" height="151" rx="17" fill="#edf4ff" stroke="#bacdea" stroke-width="1.5"/>
   <rect x="708" y="452" width="5" height="44" rx="2.5" fill="#4470b5"/>
   <text x="733" y="469" class="section-title" text-anchor="start">Online</text>
-  <text x="733" y="495" class="mono" text-anchor="start">status · plan · init · adopt · up · down · repair</text>
+  <text x="733" y="495" class="mono" text-anchor="start">status · plan · init · exec</text>
   <text x="733" y="531" class="body" text-anchor="start">Check applied history and table ownership</text>
   <text x="733" y="555" class="body" text-anchor="start">Execute through the selected database driver</text>
 

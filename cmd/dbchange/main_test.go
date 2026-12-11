@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -15,145 +13,86 @@ import (
 	dbchange "github.com/0cloud-ai/database-change"
 )
 
-func TestParseMigrationOptions(t *testing.T) {
-	for _, test := range []struct {
+func TestParseCommandOptions(t *testing.T) {
+	for _, tc := range []struct {
 		name    string
 		args    []string
 		invalid bool
 	}{
-		{"steps", []string{"--dir", "billing", "down", "--steps", "2"}, false},
-		{"archived rollback", []string{"--dir", "billing", "down", "--to", "0"}, false},
-		{"both rollback selectors", []string{"--dir", "billing", "down", "--steps", "1", "--to", "3"}, true},
-		{"no rollback selector", []string{"--dir", "billing", "down"}, true},
-		{"no steps on rollback plan", []string{"--dir", "billing", "plan", "down"}, true},
-		{"invalid limit", []string{"--dir", "billing", "up", "--steps", "0"}, true},
-		{"export from zero", []string{"--dir", "billing", "up", "--emit-json", "--from", "0"}, false},
-		{"from without export", []string{"--dir", "billing", "up", "--from", "0"}, true},
-		{"invalid checkpoint", []string{"--dir", "billing", "up", "--emit-json", "--from", "-1"}, true},
-		{"empty checkpoint", []string{"--dir", "billing", "up", "--emit-json", "--from="}, true},
-		{"automatic target", []string{"--dir", "billing", "migrate"}, false},
-		{"explicit zero", []string{"--dir", "billing", "migrate", "--to", "0"}, false},
-		{"direction flag unnecessary", []string{"--dir", "billing", "migrate", "down"}, true},
-		{"migrate requires a target instead of a step count", []string{"--dir", "billing", "migrate", "--steps", "1"}, true},
-		{"adopt baseline", []string{"--dir", "billing", "adopt", "--version", "1"}, false},
-		{"empty baseline", []string{"--dir", "billing", "adopt"}, true},
+		{"migrate", []string{"exec", "migrate", "--dir", "billing", "--json"}, false},
+		{"rollback", []string{"plan", "down", "--to", "0", "--dir", "billing"}, false},
+		{"two rollback selectors", []string{"plan", "down", "--steps", "1", "--to", "0", "--dir", "billing"}, true},
+		{"missing rollback selector", []string{"plan", "down", "--dir", "billing"}, true},
+		{"adopt baseline", []string{"exec", "adopt", "--version", "1", "--dir", "billing"}, false},
+		{"empty baseline", []string{"plan", "adopt", "--dir", "billing"}, true},
+		{"repair", []string{"plan", "repair", "--dir", "billing"}, false},
+		{"status by table", []string{"status", "--table", "invoices", "--dir", "billing"}, false},
+		{"step zero", []string{"exec", "up", "--steps", "0", "--dir", "billing"}, true},
+		{"legacy top-level migration", []string{"migrate", "--dir", "billing"}, true},
+		{"legacy export option", []string{"exec", "up", "--emit-json", "--dir", "billing"}, true},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			_, _, err := parse(test.args)
-			if (err != nil) != test.invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parse(tc.args)
+			if (err != nil) != tc.invalid {
 				t.Fatalf("unexpected option result: %v", err)
 			}
 		})
 	}
 }
 
-func TestMigrateExportsDirectionFromTarget(t *testing.T) {
-	t.Setenv("DATABASE_URL", "unused-invalid-url")
+func TestOnlinePlanIncludesHistoryWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.sqlite")
+	t.Setenv("DATABASE_URL", path)
 	dir := filepath.Join("..", "..", "examples", "sqlite", "migrations", "billing")
-	for _, tc := range []struct {
-		name      string
-		args      []string
-		direction dbchange.Direction
-		to        int64
-		versions  []int64
-	}{
-		{"latest", []string{"--from", "0"}, dbchange.Upward, 2, []int64{1, 2}},
-		{"upgrade to earlier target", []string{"--from", "0", "--to", "1"}, dbchange.Upward, 1, []int64{1}},
-		{"rollback to zero", []string{"--from", "2", "--to", "0"}, dbchange.Downward, 0, []int64{2, 1}},
-		{"already at latest", []string{"--from", "2"}, dbchange.NoChange, 2, []int64{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var out bytes.Buffer
-			args := append([]string{"--dir", dir, "migrate", "--emit-json"}, tc.args...)
-			if err := run(context.Background(), args, &out); err != nil {
-				t.Fatal(err)
-			}
-			var plan dbchange.SQLPlan
-			if err := json.Unmarshal(out.Bytes(), &plan); err != nil {
-				t.Fatal(err)
-			}
-			if plan.Direction != tc.direction || plan.ToVersion != tc.to ||
-				plan.Migrations == nil || len(plan.Migrations) != len(tc.versions) {
-				t.Fatalf("unexpected migration plan: %+v", plan)
-			}
-			for i, m := range plan.Migrations {
-				if m.Version != tc.versions[i] {
-					t.Fatalf("unexpected version at position %d: %+v", i, m)
-				}
-			}
-		})
-	}
-}
-
-func TestExportSQLWithExternalCheckpoint(t *testing.T) {
-	t.Setenv("DATABASE_URL", "unused-invalid-url")
-	ctx := context.Background()
-	dir := filepath.Join("..", "..", "examples", "sqlite", "migrations", "billing")
-	for _, tc := range []struct {
-		name string
-		args []string
-		from int64
-		to   int64
-		file string
-	}{
-		{"upgrade", []string{"up", "--from", "1"}, 1, 2, "0002_add_status.up.sql"},
-		{"upgrade limit", []string{"up", "--from", "0", "--steps", "1"}, 0, 1, "0001_create_invoices.up.sql"},
-		{"rollback steps", []string{"down", "--from", "2", "--steps", "1"}, 2, 1, "0002_add_status.down.sql"},
-		{"rollback target", []string{"down", "--from", "2", "--to", "1"}, 2, 1, "0002_add_status.down.sql"},
-		{"no pending migrations", []string{"up", "--from", "2"}, 2, 2, ""},
-		{"already at target", []string{"down", "--from", "1", "--to", "1"}, 1, 1, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var out bytes.Buffer
-			args := append([]string{"--dir", dir}, tc.args...)
-			if err := run(ctx, append(args, "--emit-json"), &out); err != nil {
-				t.Fatal(err)
-			}
-			var plan dbchange.SQLPlan
-			if err := json.Unmarshal(out.Bytes(), &plan); err != nil {
-				t.Fatal(err)
-			}
-			if plan.FormatVersion != 1 || plan.Group != "billing" || plan.Dialect != dbchange.SQLite ||
-				plan.Direction != dbchange.Direction(tc.args[0]) || plan.FromVersion != tc.from || plan.ToVersion != tc.to {
-				t.Fatalf("unexpected plan: %+v", plan)
-			}
-			if tc.file == "" {
-				if plan.Migrations == nil || len(plan.Migrations) != 0 {
-					t.Fatalf("expected an empty migrations array, got %+v", plan.Migrations)
-				}
-				return
-			}
-			if len(plan.Migrations) != 1 {
-				t.Fatalf("expected one migration, got %+v", plan.Migrations)
-			}
-			sql, err := os.ReadFile(filepath.Join(dir, "changes", tc.file))
-			if err != nil {
-				t.Fatal(err)
-			}
-			digest := sha256.Sum256(sql)
-			m := plan.Migrations[0]
-			if m.SQL != string(sql) || m.SHA256 != hex.EncodeToString(digest[:]) ||
-				m.File != "billing/changes/"+tc.file || len(m.Statements) != 1 ||
-				m.Statements[0].SQL != strings.TrimSuffix(strings.TrimSpace(string(sql)), ";") {
-				t.Fatalf("unexpected migration: %+v", m)
-			}
-		})
-	}
-
 	var out bytes.Buffer
-	err := run(ctx, []string{"--dir", dir, "up", "--emit-json", "--from", "9"}, &out)
-	if err == nil || !strings.Contains(err.Error(), "version 9 is missing") || out.Len() != 0 {
-		t.Fatalf("invalid checkpoint returned %v and output %q", err, &out)
+	invoke := func(args ...string) string {
+		t.Helper()
+		out.Reset()
+		call := append([]string{"--dir", dir}, args...)
+		if err := run(context.Background(), append(call, "--json"), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
 	}
-	err = run(ctx, []string{"--dir", filepath.Dir(dir), "up", "--emit-json", "--from", "0"}, &out)
-	if err == nil || !strings.Contains(err.Error(), "requires a single group") || out.Len() != 0 {
-		t.Fatalf("root with an external checkpoint returned %v and output %q", err, &out)
+	if err := run(context.Background(), []string{"--dir", dir, "plan", "migrate", "--json"}, &out); err == nil {
+		t.Fatal("plan opened a nonexistent SQLite database")
 	}
-	out.Reset()
-	mismatch := filepath.Join("..", "..", "test", "scenarios", "ddl-mismatch", "migrations", "billing")
-	err = run(ctx, []string{"--dir", mismatch, "up", "--emit-json", "--from", "0"}, &out)
-	if err == nil || !strings.Contains(err.Error(), "changes and ddl disagree") || out.Len() != 0 {
-		t.Fatalf("invalid source returned %v and output %q", err, &out)
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only plan created the database: %v", err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	body := invoke("plan", "migrate")
+	var plan dbchange.ExecutionPlan
+	if err := json.Unmarshal([]byte(body), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Bootstrap) != 1 || len(plan.Groups) != 1 || plan.Groups[0].Direction != "up" ||
+		plan.Groups[0].FromVersion != 0 || plan.Groups[0].ToVersion != 2 ||
+		!strings.Contains(body, "INSERT INTO _dbchange_migration_history") ||
+		!strings.Contains(body, "ALTER TABLE invoices ADD COLUMN") {
+		t.Fatalf("unexpected plan %s", body)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil || len(before) != 0 {
+		t.Fatalf("planning changed the SQLite file (%d bytes): %v", len(before), err)
+	}
+	success := invoke("exec", "migrate")
+	if !strings.Contains(success, `"ok": true`) {
+		t.Fatalf("execution failed: %s", success)
+	}
+	table := invoke("status", "--table", "invoices")
+	if !strings.Contains(table, `"table": "main.invoices"`) || !strings.Contains(table, `"checkpoint": 2`) {
+		t.Fatalf("unexpected table status %s", table)
+	}
+	rollback := invoke("plan", "down", "--to", "1")
+	if !strings.Contains(rollback, "DELETE FROM _dbchange_migration_history") || !strings.Contains(rollback, "DROP COLUMN status") {
+		t.Fatalf("incomplete rollback plan: %s", rollback)
+	}
+	invoke("exec", "down", "--to", "1")
+	if status := invoke("status"); !strings.Contains(status, `"checkpoint": 1`) {
+		t.Fatalf("rollback did not advance to requested checkpoint: %s", status)
 	}
 }
 
@@ -200,7 +139,7 @@ func TestOfflineCommandsUseGroupConfig(t *testing.T) {
 		t.Fatalf("DDL-only group accepted a seed migration: %v", err)
 	}
 	var usage usageError
-	err := run(ctx, []string{"--dir", filepath.Dir(dir), "down", "--steps", "1"}, &output)
+	err := run(ctx, []string{"--dir", filepath.Dir(dir), "exec", "down", "--steps", "1"}, &output)
 	if !errors.As(err, &usage) || !strings.Contains(err.Error(), "single group directory") {
 		t.Fatalf("accepted a root directory for rollback: %v", err)
 	}

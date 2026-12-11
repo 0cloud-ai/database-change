@@ -15,19 +15,14 @@ type usageError string
 func (e usageError) Error() string { return string(e) }
 
 type options struct {
-	command    string
-	direction  dbchange.Direction
-	steps      int
-	stepFlag   bool
-	version    int64
-	target     int64
-	targetFlag bool
-	from       *int64
-	emitJSON   bool
-	json       bool
-	name       string
-	tables     []string
-	dialect    model.Dialect
+	command   string
+	operation dbchange.Command
+	json      bool
+	name      string
+	version   int64
+	tables    []string
+	table     string
+	dialect   model.Dialect
 }
 
 type tableFlags []string
@@ -35,67 +30,77 @@ type tableFlags []string
 func (t *tableFlags) String() string     { return strings.Join(*t, ", ") }
 func (t *tableFlags) Set(s string) error { *t = append(*t, s); return nil }
 
+const usageText = `Usage: dbchange [--dir <group-or-root>] <command> [options]
+  exec|plan migrate [--to VERSION]
+  exec|plan up [--steps N]
+  exec|plan down (--steps N | --to VERSION)
+  exec|plan repair
+  exec|plan adopt --version VERSION
+  status [--table NAME]
+  init --table NAME [--table NAME ...] [--dialect DIALECT]
+  create [--version VERSION] NAME
+  validate
+  schema
+  version
+  help
+
+Every command accepts --json. Online commands read DATABASE_URL.
+`
+
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: dbchange --dir <group-or-root> <command> [options]")
-	fmt.Fprintln(w, "Commands: create, validate, schema, init, adopt, status, migrate, plan, up, down, repair, version")
-	fmt.Fprintln(w, "Use migrate [--to VERSION] to upgrade or roll back to the target (default: latest local version).")
-	fmt.Fprintln(w, "Use plan up|down; up --steps N; down --steps N or --to VERSION.")
-	fmt.Fprintln(w, "Use migrate --emit-json to export SQL. Add --from VERSION to use an external checkpoint without a database.")
-	fmt.Fprintln(w, "Online commands read DATABASE_URL. init takes repeatable --table and an optional --dialect.")
+	fmt.Fprint(w, usageText)
 }
 
 func parse(args []string) (string, options, error) {
 	global := flag.NewFlagSet("dbchange", flag.ContinueOnError)
 	global.SetOutput(io.Discard)
 	dir := global.String("dir", "", "")
+	var o options
+	global.BoolVar(&o.json, "json", false, "")
 	if err := global.Parse(args); err != nil {
-		return "", options{}, err
+		return "", o, err
 	}
 	args = global.Args()
 	if len(args) == 0 {
-		return "", options{}, usageError("command required")
+		return "", o, usageError("command required")
 	}
-	o := options{command: args[0]}
-	if o.command == "help" || o.command == "version" {
-		return *dir, o, nil
-	}
-	if *dir == "" {
-		return "", o, usageError("--dir is required")
-	}
+	o.command = args[0]
 	args = args[1:]
 	f := flag.NewFlagSet(o.command, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	var version, target, from, dialect string
+	f.BoolVar(&o.json, "json", o.json, "")
+	f.StringVar(dir, "dir", *dir, "")
+	var version, target, dialect string
 	var tables tableFlags
 	switch o.command {
-	case "plan":
-		if len(args) == 0 || (args[0] != "up" && args[0] != "down") {
-			return "", o, usageError("plan requires up or down")
+	case "exec", "plan":
+		if len(args) == 0 {
+			return "", o, usageError(o.command + " requires an operation")
 		}
-		o.direction = dbchange.Direction(args[0])
+		o.operation.Action = args[0]
 		args = args[1:]
-		f.BoolVar(&o.json, "json", false, "")
-		f.IntVar(&o.steps, "steps", 0, "")
-	case "migrate", "up", "down":
-		o.direction = dbchange.Direction(o.command)
-		if o.command == "migrate" {
-			o.direction = dbchange.Automatic
-		} else {
-			f.IntVar(&o.steps, "steps", 0, "")
-		}
-		f.BoolVar(&o.emitJSON, "emit-json", false, "")
-		f.StringVar(&from, "from", "", "")
-		if o.command != "up" {
+		switch o.operation.Action {
+		case "up":
+			f.IntVar(&o.operation.Steps, "steps", 0, "")
+		case "down":
+			f.IntVar(&o.operation.Steps, "steps", 0, "")
 			f.StringVar(&target, "to", "", "")
+		case "migrate":
+			f.StringVar(&target, "to", "", "")
+		case "adopt":
+			f.StringVar(&version, "version", "", "")
+		case "repair":
+		default:
+			return "", o, usageError("unknown operation " + o.operation.Action)
 		}
-	case "status", "schema":
-		f.BoolVar(&o.json, "json", false, "")
-	case "create", "adopt":
+	case "create":
 		f.StringVar(&version, "version", "", "")
 	case "init":
 		f.Var(&tables, "table", "")
 		f.StringVar(&dialect, "dialect", "", "")
-	case "validate", "repair":
+	case "status":
+		f.StringVar(&o.table, "table", "", "")
+	case "validate", "schema", "help", "version":
 	default:
 		return "", o, usageError("unknown command " + o.command)
 	}
@@ -107,50 +112,43 @@ func parse(args []string) (string, options, error) {
 	} else if f.NArg() != 0 || o.command == "create" {
 		return "", o, usageError("invalid arguments for " + o.command)
 	}
-	var fromFlag bool
-	f.Visit(func(flag *flag.Flag) {
-		if flag.Name == "steps" {
-			o.stepFlag = true
-		}
-		if flag.Name == "to" {
-			o.targetFlag = true
-		}
-		if flag.Name == "from" {
-			fromFlag = true
+	if o.command != "help" && o.command != "version" && *dir == "" {
+		return "", o, usageError("--dir is required")
+	}
+	var fieldError error
+	f.Visit(func(option *flag.Flag) {
+		switch option.Name {
+		case "steps":
+			if o.operation.Steps <= 0 {
+				fieldError = usageError("--steps must be positive")
+			}
+		case "to":
+			v, err := dbchange.ParseVersion(target)
+			if err != nil {
+				fieldError = usageError("--to must be a non-negative integer")
+			} else {
+				o.operation.Target = &v
+			}
+		case "version":
+			v, err := dbchange.ParseVersion(version)
+			if err != nil || v == 0 {
+				fieldError = usageError("--version must be a positive integer")
+			} else {
+				o.version, o.operation.Version = v, v
+			}
+		case "table":
+			if o.command == "status" && o.table == "" {
+				fieldError = usageError("--table must name a table")
+			}
 		}
 	})
-	if o.stepFlag && o.steps <= 0 {
-		return "", o, usageError("--steps must be positive")
+	if fieldError != nil {
+		return "", o, fieldError
 	}
-	if o.command == "down" && o.stepFlag == o.targetFlag {
-		return "", o, usageError("down requires exactly one of --steps or --to")
-	}
-	if o.command == "plan" && o.direction == dbchange.Downward && !o.stepFlag {
-		return "", o, usageError("plan down requires --steps")
-	}
-	if version != "" || o.command == "adopt" {
-		v, err := dbchange.ParseVersion(version)
-		if err != nil || v <= 0 {
-			return "", o, usageError("--version must be a positive integer")
+	if o.operation.Action != "" {
+		if err := o.operation.Validate(1); err != nil {
+			return "", o, usageError(err.Error())
 		}
-		o.version = v
-	}
-	if o.targetFlag {
-		v, err := dbchange.ParseVersion(target)
-		if err != nil {
-			return "", o, usageError("--to must be a non-negative integer")
-		}
-		o.target = v
-	}
-	if fromFlag {
-		if !o.emitJSON {
-			return "", o, usageError("--from requires --emit-json")
-		}
-		v, err := dbchange.ParseVersion(from)
-		if err != nil {
-			return "", o, usageError("--from must be a non-negative integer")
-		}
-		o.from = &v
 	}
 	o.tables, o.dialect = tables, model.Dialect(dialect)
 	if o.dialect != "" && !o.dialect.Valid() {

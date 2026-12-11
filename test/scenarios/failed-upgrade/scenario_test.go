@@ -3,6 +3,7 @@ package scenario_test
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	dbchange "github.com/0cloud-ai/database-change"
@@ -40,6 +41,15 @@ func TestFailedUpgradePreservesDataAndCheckpoint(t *testing.T) {
 			}
 			if dialect == dbchange.MySQL {
 				scenariotest.ErrorContains(t, runner.Up(ctx, 0), "unresolved DDL")
+				plan, err := dbchange.PlanCommand(ctx, dbchange.Command{Action: "repair"}, runner)
+				scenariotest.OK(t, err)
+				ops := plan.Groups[0].Batches[0].Operations
+				if len(ops) != 1 || !strings.Contains(ops[0].SQL, "DELETE FROM _dbchange_journal") {
+					t.Fatalf("unexpected repair plan: %+v", ops)
+				}
+				if state = scenariotest.Checkpoint(t, ctx, runner, 1); state.Journal == nil {
+					t.Fatal("planning a repair cleared the journal")
+				}
 				scenariotest.OK(t, runner.Repair(ctx))
 				state = scenariotest.Checkpoint(t, ctx, runner, 1)
 				if state.Journal != nil {

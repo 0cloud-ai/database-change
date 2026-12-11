@@ -82,7 +82,7 @@ func (db DB) PlanTo(ctx context.Context, q Queryer, g *source.Group, state State
 
 func checkPlanHistory(state State, g *source.Group) error {
 	if state.Journal != nil {
-		return fmt.Errorf("MySQL migration %d has unresolved DDL; run repair", state.Journal.Version)
+		return fmt.Errorf("MySQL migration %d has unresolved DDL; run exec repair", state.Journal.Version)
 	}
 	return checkHistory(state, g, false)
 }

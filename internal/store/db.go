@@ -41,6 +41,13 @@ func Open(dialect model.Dialect, dsn string) (*sql.DB, error) {
 	return driver.Open(dsn)
 }
 
+func OpenReadOnly(dialect model.Dialect, dsn string) (*sql.DB, error) {
+	if dsn == "" || dialect != model.SQLite {
+		return Open(dialect, dsn)
+	}
+	return (sqlite.Driver{}).OpenReadOnly(dsn)
+}
+
 type Queryer = database.Queryer
 
 type session struct {
@@ -55,10 +62,6 @@ func (s session) tx(ctx context.Context, work func(Queryer) error) error {
 func (db DB) names() (groups, owners, history, journal string) {
 	meta := db.driver.Metadata()
 	return meta.Name("groups").String(), meta.Name("table_owners").String(), meta.Name("migration_history").String(), meta.Name("journal").String()
-}
-
-func (db DB) exec(ctx context.Context, q Queryer, statement string, args ...any) (sql.Result, error) {
-	return q.ExecContext(ctx, db.driver.Bind(statement), args...)
 }
 
 func (db DB) rows(ctx context.Context, q Queryer, statement string, args ...any) (*sql.Rows, error) {
@@ -134,6 +137,14 @@ func (db DB) withWrite(ctx context.Context, id string, wait time.Duration, work 
 }
 
 func (db DB) bootstrap(ctx context.Context, q Queryer) error {
+	ops, err := db.BootstrapOperations(ctx, q)
+	if err != nil {
+		return err
+	}
+	return db.applyOperations(ctx, q, ops, "")
+}
+
+func (db DB) BootstrapOperations(ctx context.Context, q Queryer) ([]Operation, error) {
 	meta := db.driver.Metadata()
 	tables := []string{"groups", "table_owners", "migration_history"}
 	journaled := db.driver.Mode() == database.JournaledDDL
@@ -144,17 +155,16 @@ func (db DB) bootstrap(ctx context.Context, q Queryer) error {
 	for _, table := range tables {
 		exists, err := db.driver.Exists(ctx, q, meta.Name(table))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		ready = ready && exists
 	}
 	if ready {
-		return nil
+		return []Operation{}, nil
 	}
+	ops := []Operation{}
 	if meta.Schema != "" {
-		if _, err := q.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS "+meta.Schema); err != nil {
-			return err
-		}
+		ops = append(ops, db.metadataSQL("CREATE SCHEMA IF NOT EXISTS "+meta.Schema))
 	}
 	g, o, h, j := db.names()
 	statements := []string{
@@ -166,9 +176,7 @@ func (db DB) bootstrap(ctx context.Context, q Queryer) error {
 		statements = append(statements, "CREATE TABLE IF NOT EXISTS "+j+" (group_id VARCHAR(63) PRIMARY KEY, version BIGINT NOT NULL, direction VARCHAR(4) NOT NULL, up_sha CHAR(64) NOT NULL, down_sha CHAR(64) NOT NULL)")
 	}
 	for _, stmt := range statements {
-		if _, err := q.ExecContext(ctx, stmt+meta.TableSuffix); err != nil {
-			return err
-		}
+		ops = append(ops, db.metadataSQL(stmt+meta.TableSuffix))
 	}
-	return nil
+	return ops, nil
 }

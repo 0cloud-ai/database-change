@@ -49,14 +49,14 @@ migrations/billing/
 changes and ddl disagree: table main.invoices column status differs at position 2
 ~~~
 
-部署时，`up` 执行待应用的升级脚本，`down` 按版本倒序执行对应的回滚脚本。`ddl/` 用于展示和校验最终表结构。
+部署时，`exec up` 执行待应用的升级脚本，`exec down` 按版本倒序执行对应的回滚脚本。`ddl/` 用于展示和校验最终表结构。
 
 ## 安装
 
-通过 Go 安装需要 Go 1.23 或更高版本。Release 也提供 Linux、macOS 和 Windows 的 AMD64、ARM64 安装包及 SHA-256 校验文件。 [下载 v0.0.1](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.1) · [校验安装包](docs/guide.zh-CN.md#安装)
+安装本指南使用的 CLI，需要 Go 1.23 或更高版本。v0.0.1 安装包使用早期命令结构。 [下载 v0.0.1](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.1) · [校验安装包](docs/guide.zh-CN.md#安装)
 
 ~~~sh
-go install github.com/0cloud-ai/database-change/cmd/dbchange@v0.0.1
+go install github.com/0cloud-ai/database-change/cmd/dbchange@main
 dbchange version
 ~~~
 
@@ -72,20 +72,20 @@ group=./examples/sqlite/migrations/billing
 dbchange --dir "$group" validate
 export DATABASE_URL=./billing-demo.sqlite
 
-dbchange --dir "$group" up --steps 1
-dbchange --dir "$group" up
+dbchange --dir "$group" exec up --steps 1
+dbchange --dir "$group" exec up
 dbchange --dir "$group" status
-dbchange --dir "$group" down --steps 1
+dbchange --dir "$group" exec down --steps 1
 dbchange --dir "$group" status
 ~~~
 
-第一次 `up` 应用版本 `1` 并建表，第二次应用版本 `2`。此时 `status` 显示 checkpoint 为 `2`。回滚后，`status` 列被移除，原表保留，checkpoint 回到 `1`。
+第一次 `exec up` 应用版本 `1` 并建表，第二次应用版本 `2`。此时 `status` 显示 checkpoint 为 `2`。回滚后，`status` 列被移除，原表保留，checkpoint 回到 `1`。
 
 ## 部署和接入
 
-- 部署新镜像和回退旧镜像都可以用 `migrate`。它根据数据库 checkpoint 和镜像里的迁移文件判断方向。 [迁移到目标版本](docs/guide.zh-CN.md#迁移到目标版本)
-- Docker 构建时运行 `validate`，部署时对目标数据库运行 `up`。多个应用共库时，每个迁移组仍有自己的 checkpoint。 [部署与 Docker CI](docs/guide.zh-CN.md#部署)
-- 如果已有 CD 引擎执行数据库变更，可以用 `up --from 1 --emit-json` 离线导出 checkpoint 1 之后待执行的 SQL。 [为 CD 引擎导出 JSON](docs/guide.zh-CN.md#为-cd-引擎导出-json)
+- 部署新镜像和回退旧镜像都可以用 `exec migrate`。它根据数据库 checkpoint 和镜像里的迁移文件判断方向。 [迁移到目标版本](docs/guide.zh-CN.md#迁移到目标版本)
+- Docker 构建时运行 `validate`，部署时对目标数据库运行 `exec up`。多个应用共库时，每个迁移组仍有自己的 checkpoint。 [部署与 Docker CI](docs/guide.zh-CN.md#部署)
+- 用 `plan migrate --json` 给 CD 引擎导出有序 SQL 和迁移历史更新。 [为 CD 引擎导出 JSON](docs/guide.zh-CN.md#为-cd-引擎导出-json)
 - 同一份迁移文件既可以给 CLI 使用，也可以通过 `embed.FS` 嵌入 Go 应用。 [Go 接入](docs/guide.zh-CN.md#go-接入)
 - 可以把现有表纳管为基线，也可以使用历史中归档的 SQL 回退旧应用版本。 [纳管](docs/guide.zh-CN.md#纳管现有数据库) · [回滚](docs/guide.zh-CN.md#回滚)
 

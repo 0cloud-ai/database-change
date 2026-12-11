@@ -49,14 +49,14 @@ migrations/billing/
 changes and ddl disagree: table main.invoices column status differs at position 2
 ~~~
 
-At deployment, `up` executes the pending upgrade scripts. `down` runs the corresponding rollback scripts in reverse order. The `ddl/` files describe the expected final schema for validation and review.
+At deployment, `exec up` executes the pending upgrade scripts. `exec down` runs the corresponding rollback scripts in reverse order. The `ddl/` files describe the expected final schema for validation and review.
 
 ## Install
 
-Use Go 1.23 or later. Prebuilt archives with SHA-256 checksums are available for Linux, macOS, and Windows on AMD64 and ARM64. [Release downloads](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.1) · [Archive verification](docs/guide.md#installation)
+Use Go 1.23 or later to install the CLI used in this guide. The v0.0.1 archives use the earlier command layout. [Release downloads](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.1) · [Archive verification](docs/guide.md#installation)
 
 ~~~sh
-go install github.com/0cloud-ai/database-change/cmd/dbchange@v0.0.1
+go install github.com/0cloud-ai/database-change/cmd/dbchange@main
 dbchange version
 ~~~
 
@@ -72,20 +72,20 @@ group=./examples/sqlite/migrations/billing
 dbchange --dir "$group" validate
 export DATABASE_URL=./billing-demo.sqlite
 
-dbchange --dir "$group" up --steps 1
-dbchange --dir "$group" up
+dbchange --dir "$group" exec up --steps 1
+dbchange --dir "$group" exec up
 dbchange --dir "$group" status
-dbchange --dir "$group" down --steps 1
+dbchange --dir "$group" exec down --steps 1
 dbchange --dir "$group" status
 ~~~
 
-The first `up` applies version `1` and creates `invoices`. The second applies version `2`, so `status` reports checkpoint `2`. The rollback removes `status`, keeps the original table, and returns the group to checkpoint `1`.
+The first `exec up` applies version `1` and creates `invoices`. The second applies version `2`, so `status` reports checkpoint `2`. The rollback removes `status`, keeps the original table, and returns the group to checkpoint `1`.
 
 ## Deployment and integration
 
-- Use `migrate` to deploy or roll back with the same command. It selects the direction from the database checkpoint and the migration files in the image. [Deploy to a target version](docs/guide.md#deploy-to-a-target-version)
-- Run `validate` during a Docker build, then run `up` against the deployment database. Each group keeps its own checkpoint, even when groups share a database. [Deployment and Docker CI](docs/guide.md#deployment)
-- If your CD engine runs migrations, use `up --from 1 --emit-json` to export the pending SQL from checkpoint 1 without connecting to the database. [Export JSON for a CD engine](docs/guide.md#export-json-for-a-cd-engine)
+- Use `exec migrate` to deploy or roll back with the same command. It selects the direction from the database checkpoint and the migration files in the image. [Deploy to a target version](docs/guide.md#deploy-to-a-target-version)
+- Run `validate` during a Docker build, then run `exec up` against the deployment database. Each group keeps its own checkpoint, even when groups share a database. [Deployment and Docker CI](docs/guide.md#deployment)
+- Use `plan migrate --json` to send the ordered SQL and migration history updates to a CD engine. [Export JSON for a CD engine](docs/guide.md#export-json-for-a-cd-engine)
 - Run the same migration files from the CLI or embed them in an application with `embed.FS`. [Go integration](docs/guide.md#go-integration)
 - Adopt existing tables as a baseline. Roll back to an older application release using SQL archived in the migration history. [Adoption](docs/guide.md#existing-databases) · [Rollback](docs/guide.md#rollback)
 

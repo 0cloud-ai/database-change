@@ -7,7 +7,7 @@
 Use Go 1.23 or later to build or install the CLI.
 
 ~~~sh
-go install github.com/0cloud-ai/database-change/cmd/dbchange@v0.0.1
+go install github.com/0cloud-ai/database-change/cmd/dbchange@main
 dbchange version
 ~~~
 
@@ -67,23 +67,21 @@ dbchange --dir ./migrations/billing validate
 dbchange --dir ./migrations validate
 ~~~
 
-| Command after `dbchange --dir PATH` | Database access | Root folder | Result |
+| Command | Database access | Root folder | Result |
 | --- | --- | --- | --- |
-| `create [--version N] NAME` | Offline | Single group | Creates paired templates under `changes/` |
-| `validate` | Offline | Supported | Checks forward replay, latest DDL, and each rollback |
-| `schema [--json]` | Offline | Supported | Shows the desired schema from `ddl/` |
-| `status [--json]` | Read-only | Supported | Reports checkpoints, pending versions, and history mismatches |
-| `plan up [--steps N] [--json]` | Read-only | Supported | Previews upgrades |
-| `plan down --steps N [--json]` | Read-only | Supported | Previews rollback by step count |
-| `init --table NAME [--table NAME ...] [--dialect D]` | Read-only | Single group | Exports table definitions and baseline scripts |
-| `adopt --version N` | Metadata writes | Single group | Registers a verified baseline |
-| `migrate [--to N]` | Read/write | Supported without `--to` | Automatically upgrades or rolls back to the target |
-| `migrate [--to N] --emit-json [--from N]` | Read-only, offline with `--from` | Supported when online without `--to` | Exports the SQL needed to reach the target |
-| `up [--steps N]` | Read/write | Supported | Applies pending changes |
-| `down --steps N` or `down --to N` | Read/write | Single group | Reverts recent versions or rolls back to an archived target |
-| `up [--steps N] --emit-json [--from N]` | Read-only, offline with `--from` | Supported when online | Exports ordered upgrade SQL |
-| `down (--steps N \| --to N) --emit-json [--from N]` | Read-only, offline with `--from` | Single group | Exports ordered rollback SQL |
-| `repair` | Metadata writes | Single group | Reconciles an interrupted MySQL DDL operation |
+| `exec migrate [--to N]` | Read/write | Without `--to` | Reaches the target, defaulting to the latest local version |
+| `exec up [--steps N]` | Read/write | Yes | Applies pending versions |
+| `exec down (--steps N \| --to N)` | Read/write | No | Rolls back by step count or to a target |
+| `exec repair` | Read/write | No | Reconciles interrupted MySQL DDL |
+| `exec adopt --version N` | Read/write | No | Registers a verified baseline |
+| `plan migrate/up/down/repair/adopt` | Read-only | Same as `exec` | Accepts the same arguments and previews all operations |
+| `status [--table NAME]` | Read-only | Yes | Reports group checkpoints or the group owning a table |
+| `init --table NAME [--table NAME ...] [--dialect D]` | Read-only | No | Inspects tables and generates local baseline files |
+| `create [--version N] NAME` | Offline | No | Creates paired SQL templates |
+| `validate` | Offline | Yes | Validates upgrades, target DDL, and rollbacks |
+| `schema` | Offline | Yes | Reports the target schema in `ddl/` |
+
+Every command accepts `--json` to select the output format.
 
 `dbchange version` and `dbchange help` work without a path. Exit status `0` means success, `2` means invalid arguments, and `1` covers validation or execution failures. When a command accepts a root and `--steps N`, the limit applies to each group.
 
@@ -102,28 +100,28 @@ MySQL migrations use InnoDB and require foreign-key checks and strict SQL mode. 
 A root-level online command uses one database. When groups go to different databases, run one command per group.
 
 ~~~sh
-DATABASE_URL="$ACCOUNTS_DATABASE_URL" dbchange --dir ./migrations/accounts up
-DATABASE_URL="$BILLING_DATABASE_URL" dbchange --dir ./migrations/billing up
+DATABASE_URL="$ACCOUNTS_DATABASE_URL" dbchange --dir ./migrations/accounts exec up
+DATABASE_URL="$BILLING_DATABASE_URL" dbchange --dir ./migrations/billing exec up
 ~~~
 
-For a shared database, a root-level `up` checks all selected groups before applying changes in group ID order. If a database operation fails after some groups have completed, those groups retain their committed checkpoints. Use `status` to see where to resume.
+For a shared database, a root-level `exec up` checks all selected groups before applying changes in group ID order. If a database operation fails after some groups have completed, those groups retain their committed checkpoints. Use `status` to see where to resume.
 
 ### Deploy to a target version
 
-Build `migrate` from the source on `main` with `go install ./cmd/dbchange`. Use the same deployment command with the migration files packaged in the new or previous application image.
+Build `exec migrate` from the source on `main` with `go install ./cmd/dbchange`. Use the same deployment command with the migration files packaged in the new or previous application image.
 
 ~~~sh
-dbchange --dir ./migrations/billing migrate
+dbchange --dir ./migrations/billing exec migrate
 ~~~
 
 The target defaults to the latest local version. With a single group, pass `--to N` to select a specific local version. A higher target applies upgrades, a lower target rolls back, and an equal target executes no migration SQL. When an older image lacks the newer scripts, online rollback reads them from the database's migration archive. History checks and the adoption baseline still apply. An empty migration directory can roll an applied group back to zero only with an explicit `--to 0`.
 
 ~~~sh
-dbchange --dir ./migrations/billing migrate --to 2 --emit-json
-dbchange --dir ./migrations/billing migrate --from 1 --emit-json > plan.json
+dbchange plan migrate --dir ./migrations/billing --to 2 --json
+dbchange status --dir ./migrations --table public.invoices --json
 ~~~
 
-The exported plan's `direction` is `up`, `down`, or `none`. With `--from`, the command uses the supplied checkpoint offline and requires local files through that version. An online root-level run uses each group's latest local version. JSON export returns an array of plans. Direct execution checks all plans before running each group in order.
+At the migration root, each group targets its latest local version. Execution checks all groups, then acquires each group's lock and plans again before applying it.
 
 ### Docker CI
 
@@ -134,51 +132,26 @@ COPY migrations/ /app/migrations/
 RUN dbchange --dir /app/migrations validate
 ~~~
 
-Validation needs only the files in the image. Run the separate online `up` command during deployment with the target `DATABASE_URL`.
+Validation needs only the files in the image. Run the separate online `exec up` command during deployment with the target `DATABASE_URL`.
 
 ### Export JSON for a CD engine
 
-Use `--emit-json` when your deployment engine executes the SQL and manages its own migration history. Pass the engine's current checkpoint with `--from` for a single group. This mode validates the migration files and ignores `DATABASE_URL`. Use `--from 0` for a group with no applied changes.
+`plan` uses `DATABASE_URL` to build the execution plan in a read-only transaction. For SQLite, the database file must already exist and may be empty.
 
 ~~~sh
-dbchange --dir ./examples/sqlite/migrations/billing up --from 1 --emit-json > plan.json
-dbchange --dir ./examples/sqlite/migrations/billing down --from 2 --to 1 --emit-json > rollback.json
+dbchange plan migrate --dir ./migrations/billing --json > plan.json
+dbchange plan down --dir ./migrations/billing --to 1 --json > rollback.json
 ~~~
 
-The upgrade command prints the following plan.
+The plan carries `format_version`, the dialect, `bootstrap` batches, and each group's start and target versions, `history_before`, and ordered `batches`. Each batch declares whether it is `transactional`. SQLite uses a single transaction for group changes, PostgreSQL commits by migration version, and MySQL DDL runs between the transactions that start its journal and record success.
 
-~~~json
-{
-  "format_version": 1,
-  "group": "billing",
-  "dialect": "sqlite",
-  "direction": "up",
-  "from_version": 1,
-  "to_version": 2,
-  "migrations": [
-    {
-      "version": 2,
-      "name": "add_status",
-      "file": "billing/changes/0002_add_status.up.sql",
-      "sha256": "c4d485f9d38457c69a5b9ee3539e42430a9dad4c4d046b092acf126723c362e5",
-      "sql": "ALTER TABLE invoices ADD COLUMN status text NOT NULL DEFAULT 'pending';\n",
-      "statements": [
-        {"sql": "ALTER TABLE invoices ADD COLUMN status text NOT NULL DEFAULT 'pending'"}
-      ]
-    }
-  ]
-}
-~~~
+The ordered `operations` include application SQL, metadata writes, and ownership checks. An upgrade inserts both scripts and their hashes into `migration_history`. A rollback deletes each reverted version's row. Bind `args` as parameters and replace `{"runtime":"utc_rfc3339"}` with the execution time in UTC RFC 3339 format. The executor must honor `check_owner`, `expected_affected_rows`, the DML `seed_guard`, and the SQLite `drop_guard`.
 
-Each migration's `sql` preserves the original UTF-8 script, and `sha256` covers its bytes. Use either the complete script or the ordered `statements` according to your executor's interface. Reversible data statements include `expected_affected_rows` set to `1`. Migrations are sorted in execution order, ascending for `up` and descending for `down`. A no-op yields `"migrations": []` with equal start and target versions. Planning errors return a nonzero exit status and no JSON.
-
-Without `--from`, the command reads the group's checkpoint from dbchange history via `DATABASE_URL`. An online root-level `up --emit-json` returns an array of group plans. Online `down --to` can get newer rollback scripts from dbchange's archive. Offline rollback requires local migration files through the supplied checkpoint. Keep that migration bundle available if your CD engine plans rollbacks from its own history.
-
-Export runs no migration SQL and writes no dbchange history. The CD engine must recheck `from_version` before execution, handle concurrency, live database checks, transaction and recovery behavior, and advance its own checkpoint after success.
+A plan describes the database at the time of the read. An external executor needs to acquire the dialect's locks, recheck the history and checkpoint, and preserve the transaction and recovery boundaries of the batches. Planning failures return a nonzero exit status and no plan on standard output.
 
 ## Existing databases
 
-`init` reads only the tables listed by repeated `--table` arguments. It generates complete table definitions and paired `0001_baseline` scripts in a new group. Review and validate the files before recording the baseline. Point `DATABASE_URL` at the existing database for `init` and `adopt`.
+`init` reads only the tables listed by repeated `--table` arguments. It generates complete table definitions and paired `0001_baseline` scripts in a new group. Review and validate the files before recording the baseline. Point `DATABASE_URL` at the existing database for `init` and `exec adopt`.
 
 ~~~sh
 dbchange --dir ./migrations/billing init --dialect postgres \
@@ -186,11 +159,11 @@ dbchange --dir ./migrations/billing init --dialect postgres \
   --table public.invoice_items
 
 dbchange --dir ./migrations/billing validate
-dbchange --dir ./migrations/billing adopt --version 1
+dbchange --dir ./migrations/billing exec adopt --version 1
 dbchange --dir ./migrations/billing status
 ~~~
 
-`adopt` checks the live schema and table ownership before recording version 1. It writes migration metadata while preserving existing rows. The adopted baseline is the lowest valid rollback target. On an empty database, use `up` to create the tables from the baseline script.
+`exec adopt` checks the live schema and table ownership before recording version 1. It writes migration metadata while preserving existing rows. The adopted baseline is the lowest valid rollback target. On an empty database, use `exec up` to create the tables from the baseline script.
 
 ## Rollback
 
@@ -198,13 +171,13 @@ With the current migration source, preview and revert the most recent version by
 
 ~~~sh
 dbchange --dir ./migrations/billing plan down --steps 1
-dbchange --dir ./migrations/billing down --steps 1
+dbchange --dir ./migrations/billing exec down --steps 1
 ~~~
 
-To restore an older application image, run `down --to` with that image's migration source and target checkpoint. For example, the database is at version 3 and the older image expects version 2.
+To restore an older application image, run `exec down --to` with that image's migration source and target checkpoint. For example, the database is at version 3 and the older image expects version 2.
 
 ~~~sh
-dbchange --dir ./migrations/billing down --to 2
+dbchange --dir ./migrations/billing exec down --to 2
 ~~~
 
 The tool checks the local history prefix, verifies the archived SQL, and reverts newer versions in descending order. `--to 0` targets an empty group and is available for groups without an adoption baseline. Rollback restores the schema and data effects expressed by the scripts. Dropping a table or column may discard its records.
@@ -215,11 +188,11 @@ A failed or interrupted MySQL DDL migration leaves a journal entry. Use the same
 
 ~~~sh
 dbchange --dir ./migrations/billing status
-dbchange --dir ./migrations/billing repair
+dbchange --dir ./migrations/billing exec repair
 dbchange --dir ./migrations/billing plan up
 ~~~
 
-`repair` updates metadata if the live schema exactly matches the state before or after the interrupted migration. If it reports an intermediate state, bring the database to one of these known states before retrying. Check the next plan before continuing.
+`exec repair` updates metadata if the live schema exactly matches the state before or after the interrupted migration. If it reports an intermediate state, bring the database to one of these known states before retrying. Check the next plan before continuing.
 
 ## Go integration
 

@@ -7,14 +7,14 @@
 Use Go 1.23 or later to build or install the CLI.
 
 ~~~sh
-go install github.com/0cloud-ai/database-change/cmd/dbchange@main
+go install github.com/0cloud-ai/database-change/cmd/dbchange@v0.0.2
 dbchange version
 ~~~
 
-You can also download the archive for your OS and architecture. Download `SHA256SUMS` to the same directory as the archive. On Linux, verify the downloaded file before extracting it. [GitHub Release v0.0.1](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.1)
+You can also download the archive for your OS and architecture. Download `SHA256SUMS` to the same directory as the archive. On Linux, verify the downloaded file before extracting it. [GitHub Release v0.0.2](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.2)
 
 ~~~sh
-archive=dbchange-v0.0.1-linux-amd64.tar.gz
+archive=dbchange-v0.0.2-linux-amd64.tar.gz
 grep -F "  $archive" SHA256SUMS | sha256sum -c -
 tar -xzf "$archive"
 ./dbchange version
@@ -108,7 +108,7 @@ For a shared database, a root-level `exec up` checks all selected groups before 
 
 ### Deploy to a target version
 
-Build `exec migrate` from the source on `main` with `go install ./cmd/dbchange`. Use the same deployment command with the migration files packaged in the new or previous application image.
+Use the same deployment command with the migration files packaged in the new or previous application image.
 
 ~~~sh
 dbchange --dir ./migrations/billing exec migrate
@@ -236,4 +236,4 @@ func Migrate(ctx context.Context, dsn string) error {
 }
 ~~~
 
-The application owns the returned `*sql.DB` and can also pass an existing pool for the group dialect. A nil pool can call `Validate` and `Schema`. With a pool, use `Status`, `Plan`, `Up`, `Down`, `DownTo`, or `Adopt`. `Up(ctx, 0)` applies all pending versions. [Go package reference](https://pkg.go.dev/github.com/0cloud-ai/database-change@v0.0.1)
+The application owns the returned `*sql.DB` and can also pass an existing pool for the group dialect. A nil pool can call `Validate` and `Schema`. With a pool, use `Status`, `Plan`, `Up`, `Down`, `DownTo`, or `Adopt`. `Up(ctx, 0)` applies all pending versions. [Go package reference](https://pkg.go.dev/github.com/0cloud-ai/database-change@v0.0.2)

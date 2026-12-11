@@ -53,10 +53,10 @@ changes and ddl disagree: table main.invoices column status differs at position 
 
 ## 安装
 
-安装本指南使用的 CLI，需要 Go 1.23 或更高版本。v0.0.1 安装包使用早期命令结构。 [下载 v0.0.1](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.1) · [校验安装包](docs/guide.zh-CN.md#安装)
+可用 Go 1.23 或更高版本安装，也可下载对应平台的安装包。 [下载 v0.0.2](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.2) · [校验安装包](docs/guide.zh-CN.md#安装)
 
 ~~~sh
-go install github.com/0cloud-ai/database-change/cmd/dbchange@main
+go install github.com/0cloud-ai/database-change/cmd/dbchange@v0.0.2
 dbchange version
 ~~~
 
@@ -103,4 +103,4 @@ go test ./...
 go test -v ./test/scenarios/...
 ~~~
 
-要运行 PostgreSQL 和 MySQL 在线场景，可以通过 `DBCHANGE_POSTGRES_TEST_URL` 和 `DBCHANGE_MYSQL_TEST_URL` 提供专用测试库。推送版本标签会触发发布，也可以本地运行 `bash scripts/build-release.sh v0.0.1` 打包。 [场景测试](test/scenarios/README.md) · [发布工作流](.github/workflows/release.yml) · [许可证](LICENSE)
+要运行 PostgreSQL 和 MySQL 在线场景，可以通过 `DBCHANGE_POSTGRES_TEST_URL` 和 `DBCHANGE_MYSQL_TEST_URL` 提供专用测试库。推送版本标签会触发发布，也可以本地运行 `bash scripts/build-release.sh v0.0.2` 打包。 [场景测试](test/scenarios/README.md) · [发布工作流](.github/workflows/release.yml) · [许可证](LICENSE)

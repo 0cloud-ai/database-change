@@ -7,14 +7,14 @@
 通过 Go 安装需要 Go 1.23 或更高版本。
 
 ~~~sh
-go install github.com/0cloud-ai/database-change/cmd/dbchange@main
+go install github.com/0cloud-ai/database-change/cmd/dbchange@v0.0.2
 dbchange version
 ~~~
 
-也可以下载对应系统与架构的安装包。将 `SHA256SUMS` 放在同一目录。下面以 Linux AMD64 为例，先校验文件，再解压运行。 [GitHub Release v0.0.1](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.1)
+也可以下载对应系统与架构的安装包。将 `SHA256SUMS` 放在同一目录。下面以 Linux AMD64 为例，先校验文件，再解压运行。 [GitHub Release v0.0.2](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.2)
 
 ~~~sh
-archive=dbchange-v0.0.1-linux-amd64.tar.gz
+archive=dbchange-v0.0.2-linux-amd64.tar.gz
 grep -F "  $archive" SHA256SUMS | sha256sum -c -
 tar -xzf "$archive"
 ./dbchange version
@@ -108,7 +108,7 @@ DATABASE_URL="$BILLING_DATABASE_URL" dbchange --dir ./migrations/billing exec up
 
 ### 迁移到目标版本
 
-在 `main` 分支的源码目录执行 `go install ./cmd/dbchange`，安装带有 `exec migrate` 的版本。部署新镜像和回退旧镜像时，使用各自打包的迁移文件，执行同一条命令。
+部署新镜像和回退旧镜像时，使用各自打包的迁移文件，执行同一条命令。
 
 ~~~sh
 dbchange --dir ./migrations/billing exec migrate
@@ -236,4 +236,4 @@ func Migrate(ctx context.Context, dsn string) error {
 }
 ~~~
 
-连接池由应用管理，也可以传入已有的同方言 `*sql.DB`。传 `nil` 可以离线调用 `Validate` 和 `Schema`。需要读取或执行迁移时，使用有连接池的 `Status`、`Plan`、`Up`、`Down`、`DownTo` 或 `Adopt`。`Up(ctx, 0)` 会执行全部待应用版本。 [Go API 参考](https://pkg.go.dev/github.com/0cloud-ai/database-change@v0.0.1)
+连接池由应用管理，也可以传入已有的同方言 `*sql.DB`。传 `nil` 可以离线调用 `Validate` 和 `Schema`。需要读取或执行迁移时，使用有连接池的 `Status`、`Plan`、`Up`、`Down`、`DownTo` 或 `Adopt`。`Up(ctx, 0)` 会执行全部待应用版本。 [Go API 参考](https://pkg.go.dev/github.com/0cloud-ai/database-change@v0.0.2)

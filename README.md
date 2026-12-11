@@ -53,10 +53,10 @@ At deployment, `exec up` executes the pending upgrade scripts. `exec down` runs 
 
 ## Install
 
-Use Go 1.23 or later to install the CLI used in this guide. The v0.0.1 archives use the earlier command layout. [Release downloads](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.1) · [Archive verification](docs/guide.md#installation)
+Install with Go 1.23 or later, or download an archive for your platform. [Release downloads](https://github.com/0cloud-ai/database-change/releases/tag/v0.0.2) · [Archive verification](docs/guide.md#installation)
 
 ~~~sh
-go install github.com/0cloud-ai/database-change/cmd/dbchange@main
+go install github.com/0cloud-ai/database-change/cmd/dbchange@v0.0.2
 dbchange version
 ~~~
 
@@ -103,4 +103,4 @@ go test ./...
 go test -v ./test/scenarios/...
 ~~~
 
-Set `DBCHANGE_POSTGRES_TEST_URL` and `DBCHANGE_MYSQL_TEST_URL` to disposable test databases to include their online scenarios. Pushing a version tag runs the release workflow. Build the archives locally with `bash scripts/build-release.sh v0.0.1`. [Scenario tests](test/scenarios/README.md) · [Release workflow](.github/workflows/release.yml) · [License](LICENSE)
+Set `DBCHANGE_POSTGRES_TEST_URL` and `DBCHANGE_MYSQL_TEST_URL` to disposable test databases to include their online scenarios. Pushing a version tag runs the release workflow. Build the archives locally with `bash scripts/build-release.sh v0.0.2`. [Scenario tests](test/scenarios/README.md) · [Release workflow](.github/workflows/release.yml) · [License](LICENSE)

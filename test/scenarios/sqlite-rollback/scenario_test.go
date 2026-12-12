@@ -122,3 +122,25 @@ func TestMigrateGroupsToIndependentTargets(t *testing.T) {
 	scenariotest.ErrorContains(t, dbchange.MigrateAll(ctx, &missing, billing), "version 9 is missing from local changes")
 	scenariotest.Checkpoint(t, ctx, billing, 1)
 }
+
+func TestOldReleaseRejectsDamagedArchive(t *testing.T) {
+	ctx := scenariotest.Context(t)
+	db, _ := scenariotest.SQLite(t)
+	current := scenariotest.Runner(t, ".", "billing", db)
+	previous := scenariotest.Runner(t, "previous-release", "billing", db)
+	scenariotest.OK(t, current.Up(ctx, 0))
+	// Version 3 would run first. Corrupting version 2 must stop the whole rollback.
+	_, err := db.ExecContext(ctx, "UPDATE _dbchange_migration_history SET down_sql='DROP TABLE invoices;' WHERE group_id='billing' AND version=2")
+	scenariotest.OK(t, err)
+	cmd := dbchange.Command{Action: "migrate"}
+	_, err = dbchange.PlanCommand(ctx, cmd, previous)
+	scenariotest.ErrorContains(t, err, "archive checksum mismatch for 2 down")
+	_, err = dbchange.ExecuteCommand(ctx, cmd, previous)
+	scenariotest.ErrorContains(t, err, "archive checksum mismatch for 2 down")
+	scenariotest.Checkpoint(t, ctx, current, 3)
+	var status string
+	scenariotest.OK(t, db.QueryRowContext(ctx, "SELECT status FROM invoices WHERE id=1").Scan(&status))
+	if status != "ready" {
+		t.Fatalf("rejected rollback changed the seed: %s", status)
+	}
+}
